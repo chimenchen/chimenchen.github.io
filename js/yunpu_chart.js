@@ -579,7 +579,7 @@
             const links = this.chart.getOption().series[0].links || [];
             return links.map((link, i) => {
                 const base = typeof src[i] === 'number' ? src[i] : 1;
-                const w = Math.max(0.35, base * k);
+                const w = Math.max(0.15, base * k);
                 return {
                     ...link,
                     lineStyle: {
