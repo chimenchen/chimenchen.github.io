@@ -1,4 +1,4 @@
-const CACHE_VERSION = '1.0.1320';
+const CACHE_VERSION = '1.0.1324';
 const CACHE_NAME = `koukoushengsheng-${CACHE_VERSION}`;
 
 // 首次安裝時只預緩存「小文件」（HTML/CSS/圖標）。
@@ -87,6 +87,20 @@ self.addEventListener('activate', event => {
     );
 });
 
+// 本地開發：一律走網絡（no-store），避免 Service Worker 的 cache-first
+// 讓 localhost／內網 IP 在修改韻譜資料或前端後仍拿到舊版本。
+const IS_LOCAL_DEV = (() => {
+    const host = self.location.hostname.toLowerCase();
+    return host === 'localhost'
+        || host === '127.0.0.1'
+        || host === '::1'
+        || host === '0.0.0.0'
+        || host.endsWith('.local')
+        || host.startsWith('10.')
+        || host.startsWith('192.168.')
+        || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+})();
+
 // 大文件（wasm、字體、語音數據、外置數據）判定
 function isRuntimeAsset(url) {
     return RUNTIME_ASSET_PATTERNS.some(pattern => pattern.test(url.pathname));
@@ -123,6 +137,14 @@ self.addEventListener('fetch', event => {
     }
     const url = new URL(request.url);
     if (url.origin !== self.location.origin) {
+        return;
+    }
+
+    // 本地開發：完全不使用快取，直接向伺服器拿最新檔案。
+    if (IS_LOCAL_DEV) {
+        event.respondWith(
+            fetch(request, { cache: 'no-store' }).catch(() => caches.match(request))
+        );
         return;
     }
 
