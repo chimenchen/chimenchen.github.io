@@ -422,6 +422,10 @@ function __wbg_get_imports() {
     imports.wbg.__wbg_timeEnd_6312aef95ba5ec58 = function(arg0, arg1) {
         console.timeEnd(getStringFromWasm0(arg0, arg1));
     };
+    imports.wbg.__wbg_confirm_8c568ed39db7e399 = function() { return handleError(function (arg0, arg1, arg2) {
+        const ret = getObject(arg0).confirm(getStringFromWasm0(arg1, arg2));
+        return ret;
+    }, arguments) };
     imports.wbg.__wbg_createOrUpdateChart_6cbe8faeb3e36554 = function(arg0, arg1, arg2, arg3) {
         const ret = yunpuChart.createOrUpdateChart(getObject(arg0), getStringFromWasm0(arg1, arg2), arg3 !== 0);
         return addHeapObject(ret);
@@ -1143,27 +1147,27 @@ function __wbg_get_imports() {
         const ret = getObject(arg0).cloneNode(arg1 !== 0);
         return addHeapObject(ret);
     }, arguments) };
-    imports.wbg.__wbindgen_closure_wrapper1145 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper1152 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 89, __wbg_adapter_28);
         return addHeapObject(ret);
     };
-    imports.wbg.__wbindgen_closure_wrapper1658 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper1668 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 89, __wbg_adapter_31);
         return addHeapObject(ret);
     };
-    imports.wbg.__wbindgen_closure_wrapper2439 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper2451 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 80, __wbg_adapter_31);
         return addHeapObject(ret);
     };
-    imports.wbg.__wbindgen_closure_wrapper2446 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper2458 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 80, __wbg_adapter_31);
         return addHeapObject(ret);
     };
-    imports.wbg.__wbindgen_closure_wrapper4178 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper4189 = function(arg0, arg1, arg2) {
         const ret = makeMutClosure(arg0, arg1, 138, __wbg_adapter_31);
         return addHeapObject(ret);
     };
-    imports.wbg.__wbindgen_closure_wrapper5156 = function(arg0, arg1, arg2) {
+    imports.wbg.__wbindgen_closure_wrapper5167 = function(arg0, arg1, arg2) {
         const ret = makeClosure(arg0, arg1, 143, __wbg_adapter_40);
         return addHeapObject(ret);
     };
