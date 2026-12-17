@@ -46,7 +46,7 @@
 
             this.currentZoom = 1;
             this.initialZoom = 1;
-            this.minZoom = 0.3;
+            this.minZoom = 0.05;
             this.maxZoom = 3;
             this.originalSeriesLabelFontSize = 12;
             // 節點原始值一律以「節點名」為鍵（不用陣列索引：換資料或非同步更新時索引會錯位）
@@ -171,12 +171,11 @@
         setOption(option, createNewInstance) {
             option = this.preprocessOption(option);
             this.saveOriginalSizes(option);
-            this.setInitialZoom(option);
-
             if (option.series && option.series[0] && option.series[0].scaleLimit) {
                 this.minZoom = option.series[0].scaleLimit.min;
                 this.maxZoom = option.series[0].scaleLimit.max;
             }
+            this.setInitialZoom(option);
 
             // 在設置選項之前應用縮放
             // 在「被 highlight／blur 的狀態下」換資料，狀態會黏在新元素上
@@ -505,6 +504,7 @@
 
         // 處理窗口大小變化事件
         handleResize() {
+            fitChartAspect(this.chartDom);
             this.chart.resize();
         }
 
@@ -592,7 +592,7 @@
 
         // 更新節點大小
         updateNodeSizes(data, zoom) {
-            const MIN_SCALE = 0.3;
+            const MIN_SCALE = 0.05;
             const MIN_NODE_SIZE = 3;
             const MIN_BORDER_WIDTH = 0.2;
             zoom = Math.max(MIN_SCALE, zoom);
@@ -908,7 +908,7 @@
         const area = Math.pow(Math.min(width, height), 2);
         const baseArea = 1000000;
         const baseNodeCount = 100;
-        const minZoom = 0.3;
+        const minZoom = 0.05;
         const maxZoom = 2;
         const areaFactor = Math.sqrt(area / baseArea);
         const nodeFactor = Math.sqrt(baseNodeCount / nodeCount);
@@ -952,8 +952,56 @@
 
     // 公開 API
     // 對外：容器由隱藏變可見後，讓 ECharts 重新量尺寸
+    // 固定畫布比例：在可用區域內等比例縮放（contain），不讓 1:1 / 4:3 因寬度優先而溢出。
+    // aspect 傳空字串（或 undefined 並清掉 dataset）＝恢復自動填滿。
+    function fitChartAspect(chartDom, aspect) {
+        if (!chartDom) return false;
+        if (aspect !== undefined) {
+            if (aspect) {
+                chartDom.dataset.chartAspect = aspect;
+            } else {
+                delete chartDom.dataset.chartAspect;
+            }
+        } else {
+            aspect = chartDom.dataset.chartAspect || '';
+        }
+        if (!aspect) {
+            chartDom.style.width = '';
+            chartDom.style.height = '';
+            chartDom.style.maxWidth = '';
+            chartDom.style.marginLeft = '';
+            chartDom.style.marginRight = '';
+            return true;
+        }
+        const m = /^\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*$/.exec(aspect);
+        if (!m) return false;
+        const ratio = parseFloat(m[1]) / parseFloat(m[2]);
+        if (!isFinite(ratio) || ratio <= 0) return false;
+
+        const parent = chartDom.parentElement;
+        const availableWidth = Math.max(240, parent ? parent.clientWidth : (chartDom.clientWidth || 800));
+        const rect = chartDom.getBoundingClientRect();
+        const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 600;
+        const top = Math.max(0, rect.top);
+        const availableHeight = Math.max(220, viewportHeight - top - 16);
+
+        let width = Math.min(availableWidth, availableHeight * ratio);
+        let height = width / ratio;
+        if (height > availableHeight) {
+            height = availableHeight;
+            width = height * ratio;
+        }
+        chartDom.style.width = Math.max(1, Math.floor(width)) + 'px';
+        chartDom.style.height = Math.max(1, Math.floor(height)) + 'px';
+        chartDom.style.maxWidth = 'none';
+        chartDom.style.marginLeft = 'auto';
+        chartDom.style.marginRight = 'auto';
+        return true;
+    }
+
     function resizeChart(chartDom) {
         if (!chartDom) return false;
+        fitChartAspect(chartDom);
         const inst = window.echarts && window.echarts.getInstanceByDom
             ? window.echarts.getInstanceByDom(chartDom)
             : null;
@@ -1078,10 +1126,38 @@
         return true;
     }
 
+    // 韻類關係圖：匯出目前畫布為 PNG（白底、2x 解析度，方便貼到論文）
+    function exportRelationChart(chartDom, filename) {
+        const inst = window.echarts && echarts.getInstanceByDom
+            ? echarts.getInstanceByDom(chartDom)
+            : null;
+        if (!inst) {
+            return false;
+        }
+        const url = inst.getDataURL({
+            type: 'png',
+            pixelRatio: 2,
+            backgroundColor: '#ffffff',
+        });
+        if (!url) {
+            return false;
+        }
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename || 'yunpu-relation.png';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return true;
+    }
+
     window.yunpuChart = {
         createOrUpdateChart: createOrUpdateChart,
         resizeChart: resizeChart,
+        fitChartAspect: fitChartAspect,
         createRelationChart: createRelationChart,
+        exportRelationChart: exportRelationChart,
         // 除錯：console 執行 yunpuChart.debugStates() 可看有沒有元素卡在非 normal 狀態
         debugStates: function() {
             return lastChartInstance ? lastChartInstance.debugStates() : 'no instance';
