@@ -231,6 +231,10 @@ var chunkID = 0;
           }
           const chunks = [];
           let finished = false;
+          // 與實時播放共用同一套後處理（校聲）鏈，見 tts_dsp.js
+          const dsp = (typeof TtsDsp !== 'undefined' && this.ttsPostprocessEnabled())
+            ? new TtsDsp.StreamDsp(22050)
+            : null;
           try {
             this.tts.synthesize(text, (samples) => {
               if (finished) {
@@ -256,10 +260,18 @@ var chunkID = 0;
                 // 注意：eSpeakNG 的 synthesize 回傳的是「雙聲道交錯」的 Float32Array
                 // （每個採樣重複寫兩次：data[i*2] 與 data[i*2+1]）。
                 // 直接當單聲道編碼會變成「慢一倍、低一個八度」，所以這裡取左聲道。
-                const src = samples instanceof Float32Array ? samples : new Float32Array(samples);
-                const mono = new Float32Array(src.length >> 1);
-                for (let i = 0; i < mono.length; i++) {
-                  mono[i] = src[i * 2];
+                let mono;
+                if (typeof TtsDsp !== 'undefined') {
+                  mono = TtsDsp.monoFromInterleaved(samples);
+                } else {
+                  const src = samples instanceof Float32Array ? samples : new Float32Array(samples);
+                  mono = new Float32Array(src.length >> 1);
+                  for (let i = 0; i < mono.length; i++) {
+                    mono[i] = src[i * 2];
+                  }
+                }
+                if (dsp) {
+                  mono = dsp.process(mono);
                 }
                 chunks.push(mono);
               }
@@ -341,7 +353,9 @@ var chunkID = 0;
         }));
         return;
       }
-      const sampleRate = this.ctx ? this.ctx.sampleRate : 44100;
+      // recordedChunks 是 espeak 的 22050 Hz 單聲道（已取左聲道、已過後處理），
+      // 不能用 AudioContext 的採樣率寫 header，否則時長/音高會偏。
+      const sampleRate = 22050;
       const wavBuffer = this.encodeWav(merged, sampleRate);
       this.latestAudioBlob = new Blob([wavBuffer], { type: 'audio/wav' });
       this.releaseLatestAudioUrl();
@@ -402,6 +416,34 @@ var chunkID = 0;
       }
       this.recordedChunks.push(chunk);
       return chunk;
+    }
+
+    // 是否啟用後處理（校聲）；找不到勾選框時預設開啟
+    ttsPostprocessEnabled() {
+      const el = document.getElementById('tts_postprocess');
+      return !el || !!el.checked;
+    }
+
+    // 建立本次合成的處理會話：後處理鏈（22050 mono）+ 播放重採樣（22050 → ctx.sampleRate）
+    createDspSession() {
+      if (typeof TtsDsp === 'undefined') {
+        return { legacy: true, dsp: null, resampler: null };
+      }
+      const dsp = this.ttsPostprocessEnabled() ? new TtsDsp.StreamDsp(22050) : null;
+      const outRate = this.ctx ? this.ctx.sampleRate : 44100;
+      const resampler = new TtsDsp.Resampler(22050, outRate);
+      return { legacy: false, dsp, resampler };
+    }
+
+    toProcessedMono(samples, session) {
+      if (session && session.legacy) {
+        return samples instanceof Float32Array ? samples : new Float32Array(samples);
+      }
+      let mono = TtsDsp.monoFromInterleaved(samples);
+      if (session && session.dsp) {
+        mono = session.dsp.process(mono);
+      }
+      return mono;
     }
 
     espeakInit() {
@@ -472,6 +514,7 @@ var chunkID = 0;
 
       // var now = Date.now();
       this.chunkID = 0;
+      const dspSession = this.createDspSession();
 
       this.pusher = new PushAudioNode(
         this.ctx,
@@ -490,16 +533,30 @@ var chunkID = 0;
         user_text,
         (samples, events) => {
           if (!samples) {
+            if (dspSession.resampler) {
+              const tail = dspSession.resampler.flush();
+              if (tail && tail.length && this.pusher) {
+                this.pusher.push(tail);
+              }
+            }
             if (this.pusher) {
               this.pusher.close();
             }
             this.finalizeRecording();
             return;
           }
-          const chunk = this.appendRecordedSamples(samples);
+          const mono = this.toProcessedMono(samples, dspSession);
+          if (!mono || !mono.length) {
+            return;
+          }
+          // 錄製的是 22050 單聲道（已後處理）；播放則重採樣到 AudioContext 採樣率
+          const chunk = this.appendRecordedSamples(mono);
           if (this.pusher && chunk) {
-            this.pusher.push(chunk);
-            ++this.chunkID;
+            const playChunk = dspSession.resampler ? dspSession.resampler.process(chunk) : chunk;
+            if (playChunk.length) {
+              this.pusher.push(playChunk);
+              ++this.chunkID;
+            }
           }
         }
       );
