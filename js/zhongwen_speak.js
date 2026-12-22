@@ -449,8 +449,15 @@ var chunkID = 0;
     espeakInit() {
       console.log('Creating eSpeakNG instance...');
       this.ttsReady = false;
+      let workerVer = '';
+      try {
+        const sc = document.querySelector('script[src*="zhongwen_speak.js"]');
+        const m = sc && sc.src.match(/[?&]v=([^&]+)/);
+        if (m) workerVer = encodeURIComponent(m[1]);
+      } catch (e) {}
+      const workerUrl = '/js/espeakng.worker.js' + (workerVer ? '?v=' + workerVer : '');
       this.tts = new eSpeakNG(
-        '/js/espeakng.worker.js',
+        workerUrl,
         () => {
           this.ttsReady = true;
           console.log('eSpeakNG ready');
