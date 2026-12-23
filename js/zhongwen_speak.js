@@ -235,6 +235,9 @@ var chunkID = 0;
           const dsp = (typeof TtsDsp !== 'undefined' && this.ttsPostprocessEnabled())
             ? new TtsDsp.StreamDsp(22050)
             : null;
+          const fader = (typeof TtsDsp !== 'undefined' && TtsDsp.ReleaseFader)
+            ? new TtsDsp.ReleaseFader(22050)
+            : null;
           try {
             this.tts.synthesize(text, (samples) => {
               if (finished) {
@@ -242,6 +245,10 @@ var chunkID = 0;
               }
               if (!samples) {
                 finished = true;
+                if (fader) {
+                  const tail = fader.flush();
+                  if (tail && tail.length) chunks.push(tail);
+                }
                 if (!chunks.length) {
                   resolve(null);
                   return;
@@ -270,10 +277,14 @@ var chunkID = 0;
                     mono[i] = src[i * 2];
                   }
                 }
+                const rawMono = mono;
                 if (dsp) {
                   mono = dsp.process(mono);
                 }
-                chunks.push(mono);
+                if (fader) {
+                  mono = fader.process(rawMono, mono);
+                }
+                if (mono && mono.length) chunks.push(mono);
               }
             });
           } catch (err) {
@@ -427,21 +438,26 @@ var chunkID = 0;
     // 建立本次合成的處理會話：後處理鏈（22050 mono）+ 播放重採樣（22050 → ctx.sampleRate）
     createDspSession() {
       if (typeof TtsDsp === 'undefined') {
-        return { legacy: true, dsp: null, resampler: null };
+        return { legacy: true, dsp: null, fader: null, resampler: null };
       }
       const dsp = this.ttsPostprocessEnabled() ? new TtsDsp.StreamDsp(22050) : null;
+      const fader = TtsDsp.ReleaseFader ? new TtsDsp.ReleaseFader(22050) : null;
       const outRate = this.ctx ? this.ctx.sampleRate : 44100;
       const resampler = new TtsDsp.Resampler(22050, outRate);
-      return { legacy: false, dsp, resampler };
+      return { legacy: false, dsp, fader, resampler };
     }
 
     toProcessedMono(samples, session) {
       if (session && session.legacy) {
         return samples instanceof Float32Array ? samples : new Float32Array(samples);
       }
-      let mono = TtsDsp.monoFromInterleaved(samples);
+      const raw = TtsDsp.monoFromInterleaved(samples);
+      let mono = raw;
       if (session && session.dsp) {
         mono = session.dsp.process(mono);
+      }
+      if (session && session.fader) {
+        mono = session.fader.process(raw, mono);
       }
       return mono;
     }
@@ -540,6 +556,18 @@ var chunkID = 0;
         user_text,
         (samples, events) => {
           if (!samples) {
+            if (dspSession.fader) {
+              const ftail = dspSession.fader.flush();
+              if (ftail && ftail.length) {
+                this.appendRecordedSamples(ftail);
+                const playTail = dspSession.resampler
+                  ? dspSession.resampler.process(ftail)
+                  : ftail;
+                if (playTail && playTail.length && this.pusher) {
+                  this.pusher.push(playTail);
+                }
+              }
+            }
             if (dspSession.resampler) {
               const tail = dspSession.resampler.flush();
               if (tail && tail.length && this.pusher) {

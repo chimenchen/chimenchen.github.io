@@ -92,7 +92,11 @@
     compAttackSec: 0.005, compReleaseSec: 0.08,
     makeupGain: 1.5,
     early1Ms: 23, early1Gain: 0.055,
-    early2Ms: 41, early2Gain: 0.035
+    early2Ms: 41, early2Gain: 0.035,
+    // 停頓前優雅收尾：偵測 >=65ms 的靜音，在其前 65ms 做餘弦淡出（保留停頓前的母音/韻尾）
+    releaseMinSilenceMs: 65,
+    releaseFadeMs: 65,
+    releaseSilenceThreshold: 1e-4
   };
 
   function StreamDsp(sampleRate) {
@@ -139,6 +143,98 @@
   };
   StreamDsp.prototype.flush = function () {
     return new Float32Array(0);
+  };
+
+  // ---- 停頓前淡出（ReleaseFader）：用原始訊號偵測靜音，對後處理後訊號套用淡出 ----
+  function concatF32(a, b) {
+    if (!a.length) return b;
+    if (!b.length) return a;
+    var out = new Float32Array(a.length + b.length);
+    out.set(a, 0);
+    out.set(b, a.length);
+    return out;
+  }
+  function ReleaseFader(sampleRate) {
+    var sr = sampleRate || SRC_RATE;
+    var p = DSP_PARAMS;
+    this.eps = p.releaseSilenceThreshold;
+    this.minSil = Math.max(1, Math.round(p.releaseMinSilenceMs * sr / 1000));
+    this.fade = Math.max(1, Math.round(p.releaseFadeMs * sr / 1000));
+    this.look = this.minSil + this.fade + Math.round(0.005 * sr);
+    this.pRaw = new Float32Array(0);
+    this.pProc = new Float32Array(0);
+    this.base = 0;
+    this.silRun = 0;
+    this.silStart = 0;
+    this.silMarked = false;
+    this.lastFadeEndGlobal = -1;
+  }
+  ReleaseFader.prototype._applyFade = function (silStartGlobal) {
+    var startLocal = silStartGlobal - this.fade - this.base;
+    var proc = this.pProc;
+    var n = this.fade;
+    for (var k = 0; k < n; k++) {
+      var idx = startLocal + k;
+      if (idx >= 0 && idx < proc.length) {
+        var g = 0.5 * (1 + Math.cos(Math.PI * (k + 0.5) / n));
+        proc[idx] *= g;
+      }
+    }
+    this.lastFadeEndGlobal = silStartGlobal;
+  };
+  ReleaseFader.prototype.process = function (raw, processed) {
+    var oldLen = this.pRaw.length;
+    this.pRaw = concatF32(this.pRaw, raw);
+    this.pProc = concatF32(this.pProc, processed);
+    for (var i = oldLen; i < this.pRaw.length; i++) {
+      var isSil = Math.abs(this.pRaw[i]) <= this.eps;
+      if (isSil) {
+        if (this.silRun === 0) this.silStart = this.base + i;
+        this.silRun++;
+        if (!this.silMarked && this.silRun >= this.minSil) {
+          this._applyFade(this.silStart);
+          this.silMarked = true;
+        }
+      } else {
+        this.silRun = 0;
+        this.silMarked = false;
+      }
+    }
+    var emitLen = this.pProc.length - this.look;
+    if (emitLen > 0) {
+      var out = this.pProc.slice(0, emitLen);
+      this.pProc = this.pProc.slice(emitLen);
+      this.pRaw = this.pRaw.slice(emitLen);
+      this.base += emitLen;
+      return out;
+    }
+    return new Float32Array(0);
+  };
+  ReleaseFader.prototype.flush = function () {
+    var last = -1;
+    for (var i = this.pRaw.length - 1; i >= 0; i--) {
+      if (Math.abs(this.pRaw[i]) > this.eps) { last = i; break; }
+    }
+    if (last >= 0) {
+      var endGlobal = this.base + last + 1;
+      if (endGlobal !== this.lastFadeEndGlobal) {
+        var end = last + 1;
+        var start = Math.max(0, end - this.fade);
+        var span = end - start;
+        var proc = this.pProc;
+        for (var j = start; j < end; j++) {
+          var t = (j - start) / Math.max(1, span - 1);
+          proc[j] *= 0.5 * (1 + Math.cos(Math.PI * t));
+        }
+      }
+    }
+    var out = this.pProc;
+    this.pProc = new Float32Array(0);
+    this.pRaw = new Float32Array(0);
+    this.base = 0;
+    this.silRun = 0;
+    this.silMarked = false;
+    return out;
   };
 
   // ---- 流式重採樣（Catmull-Rom，用於播放；離線 WAV 仍輸出 22050） ----
@@ -205,6 +301,7 @@
     DSP_PARAMS: DSP_PARAMS,
     monoFromInterleaved: monoFromInterleaved,
     StreamDsp: StreamDsp,
+    ReleaseFader: ReleaseFader,
     Resampler: Resampler
   };
 })(typeof globalThis !== 'undefined' ? globalThis : this);
