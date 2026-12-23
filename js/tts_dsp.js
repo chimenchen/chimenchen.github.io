@@ -42,6 +42,13 @@
       a0 = 1 + alpha;
       a1 = -2 * cos;
       a2 = 1 - alpha;
+    } else if (type === 'lowpass') {
+      b0 = (1 - cos) / 2;
+      b1 = 1 - cos;
+      b2 = (1 - cos) / 2;
+      a0 = 1 + alpha;
+      a1 = -2 * cos;
+      a2 = 1 - alpha;
     } else if (type === 'peaking') {
       A = Math.pow(10, gainDb / 40);
       b0 = 1 + alpha * A;
@@ -96,16 +103,34 @@
     // 停頓前優雅收尾：偵測 >=65ms 的靜音，在其前 65ms 做餘弦淡出（保留停頓前的母音/韻尾）
     releaseMinSilenceMs: 65,
     releaseFadeMs: 65,
-    releaseSilenceThreshold: 1e-4
+    releaseSilenceThreshold: 1e-4,
+    // 運行時可覆蓋：柔和度（低通）、歌唱長音抖音深度（0..1）
+    softness: 0,
+    sustainTremolo: 0
   };
 
-  function StreamDsp(sampleRate) {
+  function StreamDsp(sampleRate, overrides) {
     var sr = sampleRate || SRC_RATE;
-    var p = DSP_PARAMS;
+    var base = DSP_PARAMS;
+    var p = {};
+    for (var k in base) { p[k] = base[k]; }
+    if (overrides) {
+      for (var k2 in overrides) {
+        if (overrides.hasOwnProperty(k2) && overrides[k2] !== undefined && overrides[k2] !== null) {
+          p[k2] = overrides[k2];
+        }
+      }
+    }
+    this.sr = sr;
+    this.p = p;
     this.hpf = new Biquad('highpass', sr, p.highpassHz, 0.707, 0);
     this.low = new Biquad('lowshelf', sr, p.lowShelfHz, 0.707, p.lowShelfDb);
     this.peak = new Biquad('peaking', sr, p.peakHz, p.peakQ, p.peakDb);
     this.high = new Biquad('highshelf', sr, p.highShelfHz, 0.707, p.highShelfDb);
+    this.softness = Math.max(0, Math.min(100, Number(p.softness) || 0));
+    this.lowpass = this.softness > 0
+      ? new Biquad('lowpass', sr, Math.max(1200, 8000 - 45 * this.softness), 0.707, 0)
+      : null;
     this.env = 0;
     this.attackCoef = 1 - Math.exp(-1 / (p.compAttackSec * sr));
     this.releaseCoef = 1 - Math.exp(-1 / (p.compReleaseSec * sr));
@@ -113,16 +138,25 @@
     this.d2 = new Float32Array(Math.max(1, Math.round(p.early2Ms * sr / 1000)));
     this.i1 = 0;
     this.i2 = 0;
+    // 歌唱長音抖音（振幅）：持續有聲段超過 0.4s 才淡入，避免一般朗讀受影響
+    this.tremDepth = Math.max(0, Math.min(1, Number(p.sustainTremolo) || 0)) * 0.10;
+    this.susEnv = 0;
+    this.susSamples = 0;
+    this.tremRamp = 0;
+    this.tremPhase = 0;
   }
   StreamDsp.prototype.process = function (chunk) {
     var out = new Float32Array(chunk.length);
-    var p = DSP_PARAMS;
+    var p = this.p;
     for (var i = 0; i < chunk.length; i++) {
       var x = chunk[i];
       x = this.hpf.process(x);
       x = this.low.process(x);
       x = this.peak.process(x);
       x = this.high.process(x);
+      if (this.lowpass) {
+        x = this.lowpass.process(x);
+      }
       var ax = x < 0 ? -x : x;
       this.env += (ax - this.env) * (ax > this.env ? this.attackCoef : this.releaseCoef);
       var gain = 1;
@@ -137,6 +171,24 @@
       this.d2[this.i2] = y;
       this.i2 = (this.i2 + 1) % this.d2.length;
       y = y + p.early1Gain * r1 + p.early2Gain * r2;
+      if (this.tremDepth > 0) {
+        this.susEnv += (ax - this.susEnv) * (ax > this.susEnv ? 0.01 : 0.0006);
+        if (this.susEnv > 0.012) {
+          this.susSamples++;
+        } else if (this.susEnv < 0.004) {
+          this.susSamples = 0;
+        }
+        if (this.susSamples > 0.40 * this.sr) {
+          this.tremRamp = Math.min(1, this.tremRamp + 1 / (0.25 * this.sr));
+        } else {
+          this.tremRamp = Math.max(0, this.tremRamp - 1 / (0.08 * this.sr));
+        }
+        this.tremPhase += 2 * Math.PI * 5.2 / this.sr;
+        if (this.tremPhase > 2 * Math.PI * 1024) {
+          this.tremPhase -= 2 * Math.PI * 1024;
+        }
+        y *= 1 + this.tremDepth * this.tremRamp * Math.sin(this.tremPhase);
+      }
       out[i] = Math.tanh(y * 1.05) / 1.05;
     }
     return out;
@@ -154,13 +206,17 @@
     out.set(b, a.length);
     return out;
   }
-  function ReleaseFader(sampleRate) {
+  function ReleaseFader(sampleRate, opts) {
     var sr = sampleRate || SRC_RATE;
     var p = DSP_PARAMS;
+    var o = opts || {};
+    var fadeMs = (o.fadeMs === undefined || o.fadeMs === null || isNaN(o.fadeMs))
+      ? p.releaseFadeMs
+      : Math.max(0, Math.min(300, Number(o.fadeMs)));
     this.eps = p.releaseSilenceThreshold;
     this.minSil = Math.max(1, Math.round(p.releaseMinSilenceMs * sr / 1000));
-    this.fade = Math.max(1, Math.round(p.releaseFadeMs * sr / 1000));
-    this.look = this.minSil + this.fade + Math.round(0.005 * sr);
+    this.fade = Math.max(0, Math.round(fadeMs * sr / 1000));
+    this.look = this.minSil + Math.max(1, this.fade) + Math.round(0.005 * sr);
     this.pRaw = new Float32Array(0);
     this.pProc = new Float32Array(0);
     this.base = 0;
@@ -173,6 +229,10 @@
     var startLocal = silStartGlobal - this.fade - this.base;
     var proc = this.pProc;
     var n = this.fade;
+    if (n <= 0) {
+      this.lastFadeEndGlobal = silStartGlobal;
+      return;
+    }
     for (var k = 0; k < n; k++) {
       var idx = startLocal + k;
       if (idx >= 0 && idx < proc.length) {
@@ -222,9 +282,11 @@
         var start = Math.max(0, end - this.fade);
         var span = end - start;
         var proc = this.pProc;
-        for (var j = start; j < end; j++) {
-          var t = (j - start) / Math.max(1, span - 1);
-          proc[j] *= 0.5 * (1 + Math.cos(Math.PI * t));
+        if (this.fade > 0) {
+          for (var j = start; j < end; j++) {
+            var t = (j - start) / Math.max(1, span - 1);
+            proc[j] *= 0.5 * (1 + Math.cos(Math.PI * t));
+          }
         }
       }
     }

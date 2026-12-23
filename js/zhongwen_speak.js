@@ -232,11 +232,13 @@ var chunkID = 0;
           const chunks = [];
           let finished = false;
           // 與實時播放共用同一套後處理（校聲）鏈，見 tts_dsp.js
+          const singing = /[6-9]\d{3}/.test(String(text || ''));
+          const dspSettings = this.speechDspSettings(singing);
           const dsp = (typeof TtsDsp !== 'undefined' && this.ttsPostprocessEnabled())
-            ? new TtsDsp.StreamDsp(22050)
+            ? new TtsDsp.StreamDsp(22050, dspSettings.overrides)
             : null;
           const fader = (typeof TtsDsp !== 'undefined' && TtsDsp.ReleaseFader)
-            ? new TtsDsp.ReleaseFader(22050)
+            ? new TtsDsp.ReleaseFader(22050, { fadeMs: dspSettings.fadeMs })
             : null;
           try {
             this.tts.synthesize(text, (samples) => {
@@ -246,7 +248,7 @@ var chunkID = 0;
               if (!samples) {
                 finished = true;
                 if (fader) {
-                  const tail = fader.flush();
+                  const tail = this.scaleSamples(fader.flush(), dspSettings.volume);
                   if (tail && tail.length) chunks.push(tail);
                 }
                 if (!chunks.length) {
@@ -284,6 +286,7 @@ var chunkID = 0;
                 if (fader) {
                   mono = fader.process(rawMono, mono);
                 }
+                mono = this.scaleSamples(mono, dspSettings.volume);
                 if (mono && mono.length) chunks.push(mono);
               }
             });
@@ -435,21 +438,62 @@ var chunkID = 0;
       return !el || !!el.checked;
     }
 
-    // 建立本次合成的處理會話：後處理鏈（22050 mono）+ 播放重採樣（22050 → ctx.sampleRate）
-    createDspSession() {
-      if (typeof TtsDsp === 'undefined') {
-        return { legacy: true, dsp: null, fader: null, resampler: null };
+    // 讀取運行時校聲/音量控制項；找不到時使用預設值
+    speechDspSettings(singing) {
+      const read = (id, def) => {
+        const el = document.getElementById(id);
+        if (!el) return def;
+        const n = Number(el.value);
+        return isNaN(n) ? def : n;
+      };
+      const volume = Math.max(0, Math.min(300, read('volume', 100))) / 100;
+      const brightness = (Math.max(0, Math.min(200, read('tts_brightness', 100))) - 100) / 100;
+      const softness = Math.max(0, Math.min(100, read('tts_softness', 0)));
+      const vibrato = Math.max(0, Math.min(100, read('tts_vibrato', 0)));
+      const fadeMs = Math.max(0, Math.min(300, read('tts_fade_ms', 65)));
+      const base = (typeof TtsDsp !== 'undefined' && TtsDsp.DSP_PARAMS) ? TtsDsp.DSP_PARAMS : null;
+      const overrides = base ? {
+        lowShelfDb: base.lowShelfDb - brightness * 1.0,
+        peakDb: base.peakDb + brightness * 1.0,
+        highShelfDb: base.highShelfDb + brightness * 3.0,
+        softness: softness,
+        sustainTremolo: singing ? vibrato / 100 : 0
+      } : null;
+      return { volume, fadeMs, overrides };
+    }
+
+    scaleSamples(samples, gain) {
+      if (!samples || !samples.length || gain === 1) {
+        return samples;
       }
-      const dsp = this.ttsPostprocessEnabled() ? new TtsDsp.StreamDsp(22050) : null;
-      const fader = TtsDsp.ReleaseFader ? new TtsDsp.ReleaseFader(22050) : null;
+      const g = Math.max(0, Math.min(3, gain));
+      for (let i = 0; i < samples.length; i++) {
+        samples[i] *= g;
+      }
+      return samples;
+    }
+
+    // 建立本次合成的處理會話：後處理鏈（22050 mono）+ 播放重採樣（22050 → ctx.sampleRate）
+    createDspSession(singing) {
+      if (typeof TtsDsp === 'undefined') {
+        return { legacy: true, dsp: null, fader: null, resampler: null, gain: 1 };
+      }
+      const settings = this.speechDspSettings(!!singing);
+      const dsp = this.ttsPostprocessEnabled()
+        ? new TtsDsp.StreamDsp(22050, settings.overrides)
+        : null;
+      const fader = TtsDsp.ReleaseFader
+        ? new TtsDsp.ReleaseFader(22050, { fadeMs: settings.fadeMs })
+        : null;
       const outRate = this.ctx ? this.ctx.sampleRate : 44100;
       const resampler = new TtsDsp.Resampler(22050, outRate);
-      return { legacy: false, dsp, fader, resampler };
+      return { legacy: false, dsp, fader, resampler, gain: settings.volume };
     }
 
     toProcessedMono(samples, session) {
       if (session && session.legacy) {
-        return samples instanceof Float32Array ? samples : new Float32Array(samples);
+        const out = samples instanceof Float32Array ? samples : new Float32Array(samples);
+        return this.scaleSamples(out, session.gain || 1);
       }
       const raw = TtsDsp.monoFromInterleaved(samples);
       let mono = raw;
@@ -458,6 +502,9 @@ var chunkID = 0;
       }
       if (session && session.fader) {
         mono = session.fader.process(raw, mono);
+      }
+      if (session) {
+        mono = this.scaleSamples(mono, session.gain || 1);
       }
       return mono;
     }
@@ -537,7 +584,7 @@ var chunkID = 0;
 
       // var now = Date.now();
       this.chunkID = 0;
-      const dspSession = this.createDspSession();
+      const dspSession = this.createDspSession(/[6-9]\d{3}/.test(String(user_text || '')));
 
       this.pusher = new PushAudioNode(
         this.ctx,
@@ -557,7 +604,7 @@ var chunkID = 0;
         (samples, events) => {
           if (!samples) {
             if (dspSession.fader) {
-              const ftail = dspSession.fader.flush();
+              const ftail = this.scaleSamples(dspSession.fader.flush(), dspSession.gain || 1);
               if (ftail && ftail.length) {
                 this.appendRecordedSamples(ftail);
                 const playTail = dspSession.resampler
