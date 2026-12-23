@@ -232,8 +232,7 @@ var chunkID = 0;
           const chunks = [];
           let finished = false;
           // 與實時播放共用同一套後處理（校聲）鏈，見 tts_dsp.js
-          const singing = /[6-9]\d{3}/.test(String(text || ''));
-          const dspSettings = this.speechDspSettings(singing);
+          const dspSettings = this.speechDspSettings();
           const dsp = (typeof TtsDsp !== 'undefined' && this.ttsPostprocessEnabled())
             ? new TtsDsp.StreamDsp(22050, dspSettings.overrides)
             : null;
@@ -439,7 +438,7 @@ var chunkID = 0;
     }
 
     // 讀取運行時校聲/音量控制項；找不到時使用預設值
-    speechDspSettings(singing) {
+    speechDspSettings() {
       const read = (id, def) => {
         const el = document.getElementById(id);
         if (!el) return def;
@@ -449,15 +448,13 @@ var chunkID = 0;
       const volume = Math.max(0, Math.min(300, read('volume', 100))) / 100;
       const brightness = (Math.max(0, Math.min(200, read('tts_brightness', 100))) - 100) / 100;
       const softness = Math.max(0, Math.min(100, read('tts_softness', 0)));
-      const vibrato = Math.max(0, Math.min(100, read('tts_vibrato', 0)));
       const fadeMs = Math.max(0, Math.min(300, read('tts_fade_ms', 65)));
       const base = (typeof TtsDsp !== 'undefined' && TtsDsp.DSP_PARAMS) ? TtsDsp.DSP_PARAMS : null;
       const overrides = base ? {
         lowShelfDb: base.lowShelfDb - brightness * 1.0,
         peakDb: base.peakDb + brightness * 1.0,
         highShelfDb: base.highShelfDb + brightness * 3.0,
-        softness: softness,
-        sustainTremolo: singing ? vibrato / 100 : 0
+        softness: softness
       } : null;
       return { volume, fadeMs, overrides };
     }
@@ -474,11 +471,11 @@ var chunkID = 0;
     }
 
     // 建立本次合成的處理會話：後處理鏈（22050 mono）+ 播放重採樣（22050 → ctx.sampleRate）
-    createDspSession(singing) {
+    createDspSession() {
       if (typeof TtsDsp === 'undefined') {
         return { legacy: true, dsp: null, fader: null, resampler: null, gain: 1 };
       }
-      const settings = this.speechDspSettings(!!singing);
+      const settings = this.speechDspSettings();
       const dsp = this.ttsPostprocessEnabled()
         ? new TtsDsp.StreamDsp(22050, settings.overrides)
         : null;
@@ -584,7 +581,7 @@ var chunkID = 0;
 
       // var now = Date.now();
       this.chunkID = 0;
-      const dspSession = this.createDspSession(/[6-9]\d{3}/.test(String(user_text || '')));
+      const dspSession = this.createDspSession();
 
       this.pusher = new PushAudioNode(
         this.ctx,
