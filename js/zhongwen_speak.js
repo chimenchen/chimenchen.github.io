@@ -152,9 +152,16 @@ var chunkID = 0;
       this.downloadingAnchor = null;
       this.filenamePrefix = 'espeak';
       this.replayAudio = null;
-      // 語音引擎按需加載（espeakng.worker.data 約 6.8MB），首次播放時才初始化
+      // 語音引擎按需加載（espeakng.worker.data 約 6.8MB），首次播放（或預熱）時才初始化
       this.ttsReady = false;
+      this.ttsLoading = false;
       this.pendingText = null;
+    }
+
+    dispatchEngineStatus(message) {
+      window.dispatchEvent(new CustomEvent('espeak-engine-status', {
+        detail: message || null,
+      }));
     }
 
     dispatchAudioReset() {
@@ -507,8 +514,10 @@ var chunkID = 0;
     }
 
     espeakInit() {
-      console.log('Creating eSpeakNG instance...');
+      this.ttsLoading = true;
       this.ttsReady = false;
+      this.dispatchEngineStatus('正在載入語音引擎（首次約需數秒）…');
+      console.info('正在載入語音引擎…');
       let workerVer = '';
       try {
         const sc = document.querySelector('script[src*="zhongwen_speak.js"]');
@@ -519,8 +528,10 @@ var chunkID = 0;
       this.tts = new eSpeakNG(
         workerUrl,
         () => {
+          this.ttsLoading = false;
           this.ttsReady = true;
-          console.log('eSpeakNG ready');
+          this.dispatchEngineStatus(null);
+          console.info('語音引擎就緒');
           // 若在引擎就緒前已有播放請求，這裡補播
           const pending = this.pendingText;
           this.pendingText = null;
@@ -529,7 +540,12 @@ var chunkID = 0;
           }
         }
       );
-      console.log('Creating eSpeakNG instance... done');
+    }
+
+    espeakWarmup() {
+      if (!this.tts && !this.ttsLoading) {
+        this.espeakInit();
+      }
     }
 
     espeakStopPlay() {
@@ -653,6 +669,7 @@ var chunkID = 0;
   // 公開 API
   window.zhongwen = {
     espeakInit: zhongwenSpeech.espeakInit.bind(zhongwenSpeech),
+    espeakWarmup: zhongwenSpeech.espeakWarmup.bind(zhongwenSpeech),
     espeakStopPlay: zhongwenSpeech.espeakStopPlay.bind(zhongwenSpeech),
     espeakSpeakText: zhongwenSpeech.espeakSpeakText.bind(zhongwenSpeech),
     espeakSpeakTextInTextarea: zhongwenSpeech.espeakSpeakTextInTextarea.bind(zhongwenSpeech),
@@ -664,6 +681,7 @@ var chunkID = 0;
 
   // 為了向後兼容，保留全局函數
   window.espeakInit = window.zhongwen.espeakInit;
+  window.espeakWarmup = window.zhongwen.espeakWarmup;
   window.espeakSpeakText = window.zhongwen.espeakSpeakText;
   window.espeakSpeakTextInTextarea = window.zhongwen.espeakSpeakTextInTextarea;
   window.espeakStopPlay = window.zhongwen.espeakStopPlay;
