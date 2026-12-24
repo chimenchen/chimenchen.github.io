@@ -180,6 +180,105 @@ xilianChart.tooltipFormatter = function(params) {
     return params.name;
 };
 
+// 類別節點／連線選取：高亮目前選取的連線
+xilianChart.applyCategoryLinkHighlight = function(chartDom) {
+    var chart = chartDom.chartInstance;
+    var originalLinks = chartDom._xilianOriginalLinks;
+    if (!chart || !originalLinks || !originalLinks.length) { return; }
+    var selection = chartDom._xilianCategorySelection || null;
+    var selectedId = selection && selection.kind === 'edge' ? selection.linkId : null;
+    var strongColor = getComputedStyle(document.documentElement)
+        .getPropertyValue('--color-link-category-strong').trim() || '#aa4';
+    var links = originalLinks.map(function(item) {
+        var link = JSON.parse(JSON.stringify(item));
+        if (selectedId && link.linkId === selectedId) {
+            link.lineStyle = link.lineStyle || {};
+            link.lineStyle.width = Math.max(link.lineStyle.width || 1, 4);
+            link.lineStyle.opacity = 1;
+            link.lineStyle.type = 'solid';
+            link.lineStyle.color = strongColor;
+        }
+        return link;
+    });
+    chart.setOption({ series: [{ links: links }] });
+};
+
+// 發送目前篩選條件到 Yew 的隱藏 input
+xilianChart.publishCategoryFilter = function(payload) {
+    var input = document.getElementById('xilian-category-filter');
+    if (!input) { return; }
+    input.value = payload ? JSON.stringify(payload) : '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+};
+
+// 清除目前選取的類別節點／連線
+xilianChart.clearCategoryLinkSelection = function(chartDom) {
+    if (!chartDom || !chartDom._xilianCategorySelection) { return; }
+    chartDom._xilianCategorySelection = null;
+    xilianChart.applyCategoryLinkHighlight(chartDom);
+    xilianChart.publishCategoryFilter(null);
+};
+
+// 供 Yew 的膠囊關閉按鈕呼叫
+xilianChart.clearCategoryLinkSelectionFromPage = function() {
+    var chartDom = document.querySelector('.xilian-chart');
+    if (chartDom) {
+        xilianChart.clearCategoryLinkSelection(chartDom);
+    }
+};
+
+// 綁定類別節點與連線點擊：單選、再點同一項取消、點空白取消
+xilianChart.bindCategoryLinkClicks = function(chart, chartDom) {
+    if (!chart) { return; }
+    if (chartDom._xilianEdgeClickHandler) {
+        chart.off('click', chartDom._xilianEdgeClickHandler);
+    }
+    chartDom._xilianEdgeClickHandler = function(params) {
+        var data = params && params.data;
+        if (!data || !document.getElementById('xilian-category-filter')) { return; }
+        var selection = chartDom._xilianCategorySelection || null;
+        var key = null, payload = null, linkId = null;
+        if (params.dataType === 'edge' && (data.linkKind === 'category' || data.linkKind === 'combined_category')) {
+            key = 'edge|' + data.linkId;
+            linkId = data.linkId;
+            payload = {
+                kind: data.linkKind,
+                category_type: data.categoryType || '',
+                a: data.sourceValue,
+                b: data.targetValue
+            };
+        } else if (params.dataType === 'node' && (data.nodeKind === 'category' || data.nodeKind === 'combined_category')) {
+            key = 'node|' + data.nodeKind + '|' + (data.categoryType || '') + '|' + data.categoryValue;
+            payload = {
+                kind: data.nodeKind === 'combined_category' ? 'combined_category_node' : 'category_node',
+                category_type: data.categoryType || '',
+                a: data.categoryValue,
+                b: ''
+            };
+        } else {
+            return;
+        }
+        if (selection && selection.key === key) {
+            xilianChart.clearCategoryLinkSelection(chartDom);
+            return;
+        }
+        chartDom._xilianCategorySelection = { key: key, kind: params.dataType === 'edge' ? 'edge' : 'node', linkId: linkId };
+        xilianChart.applyCategoryLinkHighlight(chartDom);
+        xilianChart.publishCategoryFilter(payload);
+    };
+    chart.on('click', chartDom._xilianEdgeClickHandler);
+
+    if (chartDom._xilianZrClickHandler) {
+        chart.getZr().off('click', chartDom._xilianZrClickHandler);
+    }
+    chartDom._xilianZrClickHandler = function(event) {
+        if (!event.target && document.getElementById('xilian-category-filter')) {
+            xilianChart.clearCategoryLinkSelection(chartDom);
+        }
+    };
+    chart.getZr().on('click', chartDom._xilianZrClickHandler);
+};
+
 // 预处理图表选项
 xilianChart.preprocessOption = function(option) {
     // 解析 CSS 变量
@@ -376,6 +475,14 @@ xilianChart.createOrUpdateChart = async function(chartDom, optionsStr, createNew
     chartOption = xilianChart.preprocessOption(chartOption);
     console.log('Chart option after preprocess:', chartOption);
     
+    // 保存原始連線資料，供類別連線選取高亮／還原使用
+    if (chartOption.series && chartOption.series[0]) {
+        chartDom._xilianOriginalLinks = JSON.parse(JSON.stringify(chartOption.series[0].links || []));
+    } else {
+        chartDom._xilianOriginalLinks = [];
+    }
+    chartDom._xilianCategorySelection = null;
+    
     // 如果是创建新实例，先销毁旧实例
     if (createNewInstance || !chartDom.chartInstance) {
         console.log('Creating new chart instance');
@@ -395,6 +502,8 @@ xilianChart.createOrUpdateChart = async function(chartDom, optionsStr, createNew
         console.log('Setting chart option...');
         chartDom.chartInstance.setOption(chartOption);
         console.log('Chart option set successfully');
+
+        xilianChart.bindCategoryLinkClicks(chartDom.chartInstance, chartDom);
 
         // 力導向佈局：只有「不跑動畫」的模式（反切系聯，節點多）才在算穩後凍結位置；
         // 其他模式保留會動畫的力導向，拖動節點時可以即時重新佈局。
