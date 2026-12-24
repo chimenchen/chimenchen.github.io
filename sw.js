@@ -1,4 +1,4 @@
-const CACHE_VERSION = '1.0.1761';
+const CACHE_VERSION = '1.0.1762';
 const CACHE_NAME = `koukoushengsheng-${CACHE_VERSION}`;
 
 // 首次安裝時只預緩存「小文件」（HTML/CSS/圖標）。
@@ -11,7 +11,6 @@ const urlsToCache = [
     '/',
     '/index.html',
 
-    '/duyinzdic.html',
     '/duyin.html',
 
     '/duyin.css',
