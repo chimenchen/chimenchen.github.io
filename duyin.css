@@ -845,7 +845,9 @@ output.fullscreen-mode.ppt-mode.vertical-mode .biaoyin-page {
 
 .piano-roll-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  row-gap: 6px;
   padding: 8px;
   background-color: var(--color-background-secondary);
   border-bottom: 1px solid var(--color-border);
