@@ -233,7 +233,7 @@
         const chars = rhymeChars(rb);
         const sfs = new Set((rb.groups || []).map(g => g.sf).filter(s => s && s !== "?"));
         const sfCount = sfs.size;
-        nodeMeta.push({ id, rhyme: rb.r, periodIndex: ci, chars, sfs });
+        nodeMeta.push({ id, rhyme: rb.r, periodIndex: ci, chars, sfs, rb });
         const collapsed = chars.size > 120 ? " collapsed" : "";
         const toggle = collapsed ? "▸" : "▾";
         const body = (rb.groups || []).map(g => {
@@ -246,7 +246,11 @@
             <div class="hist-node-head">
                 <span class="hist-node-title">${esc(rb.r)}</span>
                 <span class="hist-node-summary">${chars.size}字/${sfCount}符</span>
-                <button class="hist-node-toggle" title="摺叠／展開" aria-label="摺叠／展開">${toggle}</button>
+                <span class="hist-node-controls">
+                    <button class="hist-node-btn hist-node-up" title="韻格上移" aria-label="韻格上移">▲</button>
+                    <button class="hist-node-btn hist-node-down" title="韻格下移" aria-label="韻格下移">▼</button>
+                    <button class="hist-node-toggle" title="摺叠／展開" aria-label="摺叠／展開">${toggle}</button>
+                </span>
             </div>
             <div class="hist-node-body">${body}</div>
         </div>`;
@@ -279,6 +283,8 @@
         const gridTemplate = `86px repeat(${periods.length}, 300px)`;
         const nodeMeta = [];
         const nodeSerial = { n: 0 };
+        const blockMap = new Map();
+        let groupSerial = 0;
         const header = `<div class="hist-row hist-header" style="grid-template-columns:${gridTemplate}">
             <div class="hist-corner">上古韻部</div>
             ${periods.map(p => `<div class="hist-period" style="background:${esc(p.color || "#eee")}">
@@ -291,6 +297,8 @@
                 const cell = cells[`${p.key}|${r.key}`];
                 if (!cell) return `<div class="hist-period-cell"></div>`;
                 const groups = (cell.sources || []).map(block => {
+                    const blockKey = `${p.key}|${r.key}|${block.source || ""}|${groupSerial++}`;
+                    blockMap.set(blockKey, block);
                     const title = block.source ? `<div class="hist-group-title">${esc(block.source)}</div>` : "";
                     const nodes = (block.rhymes || [])
                         .map(rb => renderNode(rb, ci, nodeMeta, nodeSerial)).join("");
@@ -313,7 +321,7 @@
                         }).join("")}</div>`
                         : "";
                     const sep = cross ? '<hr class="hist-cross-sep" />' : "";
-                    return `<div class="hist-group">${title}<div class="hist-rhyme-nodes">${nodes}</div>${sep}${cross}</div>`;
+                    return `<div class="hist-group" data-block-key="${esc(blockKey)}">${title}<div class="hist-rhyme-nodes">${nodes}</div>${sep}${cross}</div>`;
                 }).join("");
                 return `<div class="hist-period-cell">${groups}</div>`;
             }).join("");
@@ -343,6 +351,7 @@
                         <span class="hist-hint">每列＝上古韻部；每部由多個中古韻格子上下組成（點 toggle 摺叠，點格子高亮連線）；實線＝同韻且共字／聲符，橙虛線＝同韻但無共字／聲符，藍虛線＝字表相似。</span>
                     </div>
                     <div class="hist-actions">
+                        <label class="hist-toggle"><input type="checkbox" id="hist-cross-toggle" checked /> 顯示跨部同押</label>
                         <button class="contact-tab" id="hist-auto-rows" title="嘗試把有連線的韻部排在相近位置">自動排列韻部</button>
                         <button class="contact-tab" id="hist-collapse-all">全部摺叠</button>
                         <button class="contact-tab" id="hist-expand-all">全部展開</button>
@@ -358,6 +367,93 @@
             </div>`;
 
         const grid = container.querySelector(".historical-grid");
+        const nodeMetaById = new Map(nodeMeta.map(n => [n.id, n]));
+        const syncGroupOrder = (groupEl) => {
+            if (!groupEl) return;
+            const block = blockMap.get(groupEl.dataset.blockKey || "");
+            if (!block) return;
+            const box = groupEl.querySelector(".hist-rhyme-nodes");
+            if (!box) return;
+            const ordered = Array.from(box.querySelectorAll(":scope > .hist-node"))
+                .map(el => nodeMetaById.get(el.id)?.rb).filter(Boolean);
+            if (ordered.length === (block.rhymes || []).length) block.rhymes = ordered;
+            const nodes = Array.from(box.querySelectorAll(":scope > .hist-node"));
+            nodes.forEach((el, i) => {
+                const up = el.querySelector(".hist-node-up");
+                const down = el.querySelector(".hist-node-down");
+                if (up) up.disabled = i === 0;
+                if (down) down.disabled = i === nodes.length - 1;
+            });
+        };
+        const smartOrderGroupNodes = () => {
+            if (!grid) return;
+            const groups = [];
+            const groupByPeriod = new Map();
+            for (const box of grid.querySelectorAll(".hist-rhyme-nodes")) {
+                const groupEl = box.closest(".hist-group");
+                const nodes = Array.from(box.querySelectorAll(":scope > .hist-node")).map((el, idx) => {
+                    const meta = nodeMetaById.get(el.id);
+                    return { el, id: el.id, orig: idx, period: meta ? meta.periodIndex : 0 };
+                });
+                if (!nodes.length) continue;
+                const g = { box, blockKey: groupEl ? (groupEl.dataset.blockKey || "") : "", nodes, period: nodes[0].period };
+                groups.push(g);
+                if (!groupByPeriod.has(g.period)) groupByPeriod.set(g.period, []);
+                groupByPeriod.get(g.period).push(g);
+            }
+            if (!groups.some(g => g.nodes.length > 1)) return;
+            const adj = new Map();
+            for (const e of buildEdges(nodeMeta)) {
+                const w = e.kind === "same" ? 3 : (e.kind === "same-weak" ? 0.15 : 1);
+                if (!adj.has(e.from.id)) adj.set(e.from.id, []);
+                if (!adj.has(e.to.id)) adj.set(e.to.id, []);
+                adj.get(e.from.id).push({ id: e.to.id, w });
+                adj.get(e.to.id).push({ id: e.from.id, w });
+            }
+            const rankMap = new Map();
+            const setRanks = (g) => {
+                const n = g.nodes.length;
+                g.nodes.forEach((nd, i) => rankMap.set(nd.id, n > 1 ? i / (n - 1) : 0.5));
+            };
+            groups.forEach(setRanks);
+            const periodOrder = Array.from(groupByPeriod.keys()).sort((a, b) => a - b);
+            for (let pass = 0; pass < 4; pass++) {
+                const seq = pass % 2 === 0 ? periodOrder : periodOrder.slice().reverse();
+                for (const p of seq) {
+                    for (const g of groupByPeriod.get(p)) {
+                        if (g.nodes.length < 2) continue;
+                        const scored = g.nodes.map(nd => {
+                            let total = 0, wsum = 0;
+                            for (const link of adj.get(nd.id) || []) {
+                                const r = rankMap.get(link.id);
+                                if (r === undefined) continue;
+                                total += r * link.w;
+                                wsum += link.w;
+                            }
+                            const fallback = rankMap.get(nd.id) ?? 0.5;
+                            return { nd, score: wsum ? total / wsum : fallback, orig: nd.orig };
+                        });
+                        scored.sort((a, b) => a.score - b.score || a.orig - b.orig);
+                        const newOrder = scored.map(s => s.nd);
+                        if (newOrder.some((nd, i) => nd.id !== g.nodes[i].id)) {
+                            g.nodes = newOrder;
+                            for (const nd of newOrder) g.box.appendChild(nd.el);
+                            setRanks(g);
+                        }
+                    }
+                }
+            }
+            for (const g of groups) {
+                const block = blockMap.get(g.blockKey);
+                if (!block) continue;
+                const ordered = g.nodes.map(nd => nodeMetaById.get(nd.id)?.rb).filter(Boolean);
+                if (ordered.length === (block.rhymes || []).length) block.rhymes = ordered;
+            }
+        };
+        smartOrderGroupNodes();
+        for (const box of grid.querySelectorAll(".hist-rhyme-nodes")) {
+            syncGroupOrder(box.closest(".hist-group"));
+        }
         const refreshEdges = () => {
             if (grid) requestAnimationFrame(() => drawEdges(container, nodeMeta));
         };
@@ -372,6 +468,28 @@
             btn.addEventListener("click", (ev) => {
                 ev.stopPropagation();
                 toggleNode(btn.closest(".hist-node"));
+            });
+        }
+        for (const btn of container.querySelectorAll(".hist-node-up, .hist-node-down")) {
+            btn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                const node = btn.closest(".hist-node");
+                if (!node) return;
+                const box = node.closest(".hist-rhyme-nodes");
+                if (!box) return;
+                if (btn.classList.contains("hist-node-up")) {
+                    const prev = node.previousElementSibling;
+                    if (prev && prev.classList.contains("hist-node")) {
+                        box.insertBefore(node, prev);
+                    }
+                } else {
+                    const next = node.nextElementSibling;
+                    if (next && next.classList.contains("hist-node")) {
+                        box.insertBefore(next, node);
+                    }
+                }
+                syncGroupOrder(node.closest(".hist-group"));
+                refreshEdges();
             });
         }
         for (const n of container.querySelectorAll(".hist-node")) {
@@ -454,6 +572,34 @@
                     }
                 });
             }
+            const label = row.querySelector(".hist-row-label");
+            if (label) {
+                label.draggable = true;
+                label.title = "可拖曳調整列位置";
+                label.addEventListener("dragstart", (ev) => {
+                    if (ev.dataTransfer) {
+                        ev.dataTransfer.effectAllowed = "move";
+                        try { ev.dataTransfer.setData("text/plain", row.dataset.rowKey || ""); } catch (_e) {}
+                    }
+                    row.classList.add("hist-row-dragging");
+                });
+                label.addEventListener("dragend", () => {
+                    row.classList.remove("hist-row-dragging");
+                    updateRowControls();
+                });
+            }
+        }
+        if (grid) {
+            grid.addEventListener("dragover", (ev) => {
+                const dragging = grid.querySelector(".hist-row-dragging");
+                if (!dragging) return;
+                ev.preventDefault();
+                const target = ev.target.closest(".hist-row:not(.hist-header)");
+                if (!target || target === dragging) return;
+                const rect = target.getBoundingClientRect();
+                const after = ev.clientY > rect.top + rect.height / 2;
+                grid.insertBefore(dragging, after ? target.nextSibling : target);
+            });
         }
         const autoRows = container.querySelector("#hist-auto-rows");
         if (autoRows) {
@@ -472,7 +618,7 @@
                     const a = nodeRow.get(e.from.id);
                     const b = nodeRow.get(e.to.id);
                     if (!a || !b || a === b) continue;
-                    const key = a < b ? `${a} ${b}` : `${b} ${a}`;
+                    const key = a < b ? `${a}||${b}` : `${b}||${a}`;
                     const w = (e.kind === "same" ? 3 : (e.kind === "same-weak" ? 0.2 : 1));
                     pairWeight.set(key, (pairWeight.get(key) || 0) + w);
                 }
@@ -481,21 +627,37 @@
                     const idx = new Map(arr.map((k, i) => [k, i]));
                     let total = 0;
                     for (const [key, w] of pairWeight) {
-                        const [a, b] = key.split(" ");
+                        const [a, b] = key.split("||");
                         if (idx.has(a) && idx.has(b)) total += w * Math.abs(idx.get(a) - idx.get(b));
                     }
                     return total;
                 };
+                // 插入式局部搜尋：每次把一列抽起，嘗試放到所有位置，取成本最低者。
                 let improved = true;
                 let guard = 0;
-                while (improved && guard++ < 80) {
+                let best = cost(order);
+                while (improved && guard++ < 30) {
                     improved = false;
-                    for (let i = 0; i + 1 < order.length; i++) {
-                        const cur = cost(order);
-                        const cand = order.slice();
-                        [cand[i], cand[i + 1]] = [cand[i + 1], cand[i]];
-                        if (cost(cand) + 1e-9 < cur) {
-                            order = cand;
+                    for (let i = 0; i < order.length; i++) {
+                        const key = order[i];
+                        const rest = order.slice();
+                        rest.splice(i, 1);
+                        let bestJ = i;
+                        let bestC = best;
+                        for (let j = 0; j <= rest.length; j++) {
+                            if (j === i) continue;
+                            const cand = rest.slice();
+                            cand.splice(j, 0, key);
+                            const c = cost(cand);
+                            if (c + 1e-9 < bestC) {
+                                bestC = c;
+                                bestJ = j;
+                            }
+                        }
+                        if (bestJ !== i) {
+                            order = rest.slice();
+                            order.splice(bestJ, 0, key);
+                            best = bestC;
                             improved = true;
                         }
                     }
@@ -509,10 +671,20 @@
                 updateRowControls();
             });
         }
+        const crossToggle = container.querySelector("#hist-cross-toggle");
+        if (crossToggle) {
+            crossToggle.addEventListener("change", () => {
+                const shell = container.querySelector(".historical-map-shell");
+                if (shell) shell.classList.toggle("hide-cross", !crossToggle.checked);
+                refreshEdges();
+            });
+        }
         const dl = container.querySelector("#hist-download-drawio");
         if (dl) {
             dl.addEventListener("click", () => {
-                downloadText("歷代韻部分合圖.drawio", buildDrawio(data), "application/xml");
+                const showCross = !container.querySelector("#hist-cross-toggle")
+                    || container.querySelector("#hist-cross-toggle").checked;
+                downloadText("歷代韻部分合圖.drawio", buildDrawio(data, showCross), "application/xml");
             });
         }
         const dlJson = container.querySelector("#hist-download-json");
@@ -549,7 +721,7 @@
         return Math.max(44, 22 + visual * 12 + 16);
     }
 
-    function buildDrawio(data) {
+    function buildDrawio(data, includeCross = true) {
         const periods = data.periods || [];
         const rows = data.rows || [];
         const cells = data.cells || {};
@@ -589,7 +761,7 @@
                     let crossBox = null;
                     const clean = (items) => (items || []).filter(x => x.r && x.r !== "?");
                     const crossLines = [];
-                    for (const e of block.cross || []) {
+                    for (const e of (includeCross ? (block.cross || []) : [])) {
                         crossLines.push(`跨部同押：${e.row} ${e.count}次`);
                         const fmt = (items) => clean(items).map(x => `${x.r} ${fmtGroupsPlain(x)}`).join(" ");
                         if (clean(e.here).length) crossLines.push(`  本部韻 ${fmt(e.here)}`);
