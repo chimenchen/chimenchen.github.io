@@ -43,7 +43,10 @@
                 if (!src) continue;
                 const blocks = [];
                 for (const b of src.sources || []) {
-                    const rhymes = (b.rhymes || []).filter(rb => !allowed || allowed.has(rb.r));
+                    if ((b.source || "").includes("*") || (b.source || "").includes("＊")) continue;
+                    const rhymes = (b.rhymes || []).filter(rb =>
+                        !(rb.r || "").includes("*") && !(rb.r || "").includes("＊")
+                        && (!allowed || allowed.has(rb.r)));
                     if (rhymes.length) blocks.push(Object.assign({}, b, { rhymes }));
                 }
                 if (blocks.length) {
@@ -103,10 +106,10 @@
                 for (const rn of rights) {
                     if (rn.rhyme === ln.rhyme) continue;
                     const sim = jaccard(ln.chars, rn.chars);
-                    if (sim >= 0.42) sims.push({ rn, sim });
+                    if (sim >= 0.55) sims.push({ rn, sim });
                 }
                 sims.sort((a, b) => b.sim - a.sim);
-                for (const { rn, sim } of sims.slice(0, 2)) add(rn, "similar", sim);
+                for (const { rn, sim } of sims.slice(0, 1)) add(rn, "similar", sim);
             }
         }
         return edges;
@@ -150,6 +153,10 @@
             const y2 = b.cy;
             const dx = Math.max(26, (x2 - x1) * 0.45);
             const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+            const g = document.createElementNS(SVG_NS, "g");
+            g.setAttribute("class", "hist-edge");
+            g.setAttribute("data-from", e.from.id);
+            g.setAttribute("data-to", e.to.id);
             const path = document.createElementNS(SVG_NS, "path");
             path.setAttribute("d", d);
             path.setAttribute("fill", "none");
@@ -163,7 +170,7 @@
                 path.setAttribute("stroke-dasharray", "4 3");
             }
             path.setAttribute("stroke", stroke);
-            svg.appendChild(path);
+            g.appendChild(path);
             for (const [cx, cy] of [[x1, y1], [x2, y2]]) {
                 const dot = document.createElementNS(SVG_NS, "circle");
                 dot.setAttribute("cx", String(cx));
@@ -171,8 +178,29 @@
                 dot.setAttribute("r", "2.2");
                 dot.setAttribute("fill", stroke);
                 dot.setAttribute("fill-opacity", "0.85");
-                svg.appendChild(dot);
+                g.appendChild(dot);
             }
+            svg.appendChild(g);
+        }
+        updateHighlight(container);
+    }
+
+    function updateHighlight(container) {
+        const grid = container.querySelector(".historical-grid");
+        if (!grid) return;
+        const active = container._histHover || container._histSelected;
+        const related = new Set();
+        for (const g of grid.querySelectorAll(".hist-edge")) {
+            const from = g.getAttribute("data-from");
+            const to = g.getAttribute("data-to");
+            const hit = !!active && (from === active || to === active);
+            g.classList.toggle("hist-edge-active", hit);
+            g.classList.toggle("hist-edge-dim", !!active && !hit);
+            if (hit) { related.add(from); related.add(to); }
+        }
+        for (const n of grid.querySelectorAll(".hist-node")) {
+            n.classList.toggle("hist-node-selected", n.id === active);
+            n.classList.toggle("hist-node-related", related.has(n.id) && n.id !== active);
         }
     }
 
@@ -199,9 +227,10 @@
             return `<span class="hist-sf-group">${sf}${esc(g.chars)}</span>`;
         }).join(" ");
         return `<div class="hist-node${collapsed}" id="${id}" data-rhyme="${esc(rb.r)}" data-period="${ci}">
-            <div class="hist-node-head" title="點擊摺叠／展開">
+            <div class="hist-node-head">
                 <span class="hist-node-title">${esc(rb.r)}</span>
-                <span class="hist-node-summary">${chars.size}字/${sfCount}符 <span class="hist-node-toggle">${toggle}</span></span>
+                <span class="hist-node-summary">${chars.size}字/${sfCount}符</span>
+                <button class="hist-node-toggle" title="摺叠／展開" aria-label="摺叠／展開">${toggle}</button>
             </div>
             <div class="hist-node-body">${body}</div>
         </div>`;
@@ -233,11 +262,13 @@
                 }).join("");
                 const cross = (cell.exceptions || []).length
                     ? `<div class="hist-cross-wrap">${cell.exceptions.map(e => {
-                        const itemList = (items) => (items || []).map(x =>
+                        const clean = (items) => (items || []).filter(x => x.r && x.r !== "?");
+                        const itemList = (items) => clean(items).map(x =>
                             `<span class="hist-cross-r">${esc(x.r)}</span>:${esc(x.chars)}`).join(" ");
                         const exampleList = (e.examples || []).map(ex => {
-                            const here = (ex.here || []).map(x => `${x.r}:${x.chars}`).join(" ");
-                            const other = (ex.other || []).map(x => `${x.r}:${x.chars}`).join(" ");
+                            const here = clean(ex.here).map(x => `${x.r}:${x.chars}`).join(" ");
+                            const other = clean(ex.other).map(x => `${x.r}:${x.chars}`).join(" ");
+                            if (!here && !other) return "";
                             return `<div class="hist-cross-line">例：${esc(here)} ／ ${esc(other)}</div>`;
                         }).join("");
                         return `<details class="hist-cross-node"><summary>跨部同押：${esc(e.row)} ${e.count}次</summary><div class="hist-cross-body">
@@ -286,14 +317,41 @@
         const refreshEdges = () => {
             if (grid) requestAnimationFrame(() => drawEdges(container, nodeMeta));
         };
-        for (const head of container.querySelectorAll(".hist-node-head")) {
-            head.addEventListener("click", () => {
-                const node = head.closest(".hist-node");
-                if (!node) return;
-                node.classList.toggle("collapsed");
-                const t = head.querySelector(".hist-node-toggle");
-                if (t) t.textContent = node.classList.contains("collapsed") ? "▸" : "▾";
-                refreshEdges();
+        const toggleNode = (node) => {
+            if (!node) return;
+            node.classList.toggle("collapsed");
+            const t = node.querySelector(".hist-node-toggle");
+            if (t) t.textContent = node.classList.contains("collapsed") ? "▸" : "▾";
+            refreshEdges();
+        };
+        for (const btn of container.querySelectorAll(".hist-node-toggle")) {
+            btn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                toggleNode(btn.closest(".hist-node"));
+            });
+        }
+        for (const n of container.querySelectorAll(".hist-node")) {
+            n.addEventListener("mouseenter", () => {
+                container._histHover = n.id;
+                updateHighlight(container);
+            });
+            n.addEventListener("mouseleave", () => {
+                if (container._histHover === n.id) container._histHover = null;
+                updateHighlight(container);
+            });
+            n.addEventListener("click", () => {
+                container._histSelected = container._histSelected === n.id ? null : n.id;
+                updateHighlight(container);
+            });
+            n.addEventListener("dblclick", () => toggleNode(n));
+        }
+        const scrollBox = container.querySelector(".historical-map-scroll");
+        if (scrollBox) {
+            scrollBox.addEventListener("click", (ev) => {
+                if (!ev.target.closest(".hist-node") && !ev.target.closest(".hist-cross-node")) {
+                    container._histSelected = null;
+                    updateHighlight(container);
+                }
             });
         }
         const collapseAll = container.querySelector("#hist-collapse-all");
@@ -391,10 +449,10 @@
                     let nodeY = titleH;
                     for (const rb of block.rhymes || []) {
                         const h = estimateNodeHeight(rb, charsPerLine);
-                        nodes.push({ rb, x: colX + groupPad + 2, y: cy + nodeY, w: nodeW - 4, h });
-                        nodeY += h + 6;
+                        nodes.push({ rb, x: colX + 2, y: cy + nodeY, w: groupW - 4, h });
+                        nodeY += h;
                     }
-                    const gh = Math.max(titleH + 20, nodeY + 6);
+                    const gh = Math.max(titleH + 20, nodeY + 2);
                     groups.push({ block, x: colX, y: cy, w: groupW, h: gh, nodes });
                     cy += gh + 10;
                 }
@@ -402,13 +460,14 @@
                 if ((cell.exceptions || []).length) {
                     for (const e of cell.exceptions) {
                         crossLines.push(`跨部同押：${e.row} ${e.count}次`);
-                        const fmt = (items) => (items || []).map(x => `${x.r}:${x.chars}`).join(" ");
-                        if ((e.here || []).length) crossLines.push(`  本部韻 ${fmt(e.here)}`);
-                        if ((e.other || []).length) crossLines.push(`  ${e.row}韻 ${fmt(e.other)}`);
+                        const clean = (items) => (items || []).filter(x => x.r && x.r !== "?");
+                        const fmt = (items) => clean(items).map(x => `${x.r}:${x.chars}`).join(" ");
+                        if (clean(e.here).length) crossLines.push(`  本部韻 ${fmt(e.here)}`);
+                        if (clean(e.other).length) crossLines.push(`  ${e.row}韻 ${fmt(e.other)}`);
                         for (const ex of (e.examples || []).slice(0, 2)) {
-                            const here = (ex.here || []).map(x => `${x.r}:${x.chars}`).join(" ");
-                            const other = (ex.other || []).map(x => `${x.r}:${x.chars}`).join(" ");
-                            crossLines.push(`  例：${here} ／ ${other}`);
+                            const here = clean(ex.here).map(x => `${x.r}:${x.chars}`).join(" ");
+                            const other = clean(ex.other).map(x => `${x.r}:${x.chars}`).join(" ");
+                            if (here || other) crossLines.push(`  例：${here} ／ ${other}`);
                         }
                     }
                 }
@@ -461,7 +520,7 @@
                     const gy = yBase + g.y;
                     if (g.block.source) {
                         // 部的背景透明，避免遮住連線端點；小圓角虛線框
-                        out.push(`<mxCell id="g_${ri}_${ci}_${gi}" value="${escXml("〔" + g.block.source + "〕")}" style="rounded=1;arcSize=4;dashed=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=6;spacingTop=3;fontSize=10;fontStyle=1;fontColor=#6b5a40;fillColor=none;strokeColor=#cbbda6;" vertex="1" parent="1"><mxGeometry x="${gx}" y="${gy}" width="${g.w}" height="${g.h}" as="geometry" /></mxCell>`);
+                        out.push(`<mxCell id="g_${ri}_${ci}_${gi}" value="${escXml("〔" + g.block.source + "〕")}" style="rounded=0;arcSize=0;dashed=0;strokeWidth=1.5;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=6;spacingTop=3;fontSize=10;fontStyle=1;fontColor=#6b5a40;fillColor=none;strokeColor=#a9987d;" vertex="1" parent="1"><mxGeometry x="${gx}" y="${gy}" width="${g.w}" height="${g.h}" as="geometry" /></mxCell>`);
                     }
                     g.nodes.forEach((n, ni) => {
                         const nid = `n_${ri}_${ci}_${gi}_${ni}`;
@@ -471,7 +530,7 @@
                             return sf + escXml(gg.chars);
                         }).join(" ");
                         const labelHtml = `<div style="line-height:1.18"><b>${escHtml(rb.r)}</b> <font color="#8a7b68" style="font-size:8px">${rhymeChars(rb).size}字</font><br>${body}</div>`;
-                        const style = "rounded=1;arcSize=3;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=7;fontSize=9;fontFamily=Noto Sans Mono,monospace;fillColor=#fffdf8;strokeColor=#b8aa93;";
+                        const style = "rounded=0;arcSize=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=7;fontSize=9;fontFamily=Noto Sans Mono,monospace;fillColor=#fffdf8;strokeColor=#b8aa93;";
                         out.push(`<mxCell id="${nid}" value="${escXml(labelHtml)}" style="${style}" vertex="1" parent="1"><mxGeometry x="${n.x}" y="${yBase + n.y}" width="${n.w}" height="${n.h}" as="geometry" /></mxCell>`);
                         edgeNodes.push({ id: nid, rhyme: rb.r, periodIndex: ci, chars: rhymeChars(rb) });
                     });
