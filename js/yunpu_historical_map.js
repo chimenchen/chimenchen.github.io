@@ -1,0 +1,529 @@
+// 歷代韻部分合圖（實驗）— 資料由 tools/yunpu/build_historical_map.py 生成
+(function (global) {
+    const SVG_NS = "http://www.w3.org/2000/svg";
+
+    function esc(s) {
+        return String(s ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+    }
+
+    function assetVersion() {
+        const el = document.currentScript
+            || Array.from(document.scripts).find(s => /yunpu_historical_map\.js/.test(s.src));
+        if (!el || !el.src) return "";
+        try {
+            return new URL(el.src, window.location.href).searchParams.get("v") || "";
+        } catch (_e) {
+            return "";
+        }
+    }
+
+    function withVersion(url) {
+        const v = assetVersion();
+        if (!v) return url;
+        return url + (url.includes("?") ? "&" : "?") + "v=" + encodeURIComponent(v);
+    }
+
+    function filterData(data, options) {
+        const opts = options || {};
+        const periodKeys = new Set(opts.periods || []);
+        const labels = opts.period_labels || {};
+        const allowed = Array.isArray(opts.allowed_rhymes) ? new Set(opts.allowed_rhymes) : null;
+        const periods = (data.periods || [])
+            .filter(p => !periodKeys.size || periodKeys.has(p.key))
+            .map(p => labels[p.key] ? Object.assign({}, p, { label: labels[p.key] }) : p);
+        const cells = {};
+        const usedRows = new Set();
+        for (const p of periods) {
+            for (const r of data.rows || []) {
+                const src = (data.cells || {})[`${p.key}|${r.key}`];
+                if (!src) continue;
+                const blocks = [];
+                for (const b of src.sources || []) {
+                    const rhymes = (b.rhymes || []).filter(rb => !allowed || allowed.has(rb.r));
+                    if (rhymes.length) blocks.push(Object.assign({}, b, { rhymes }));
+                }
+                if (blocks.length) {
+                    cells[`${p.key}|${r.key}`] = Object.assign({}, src, { sources: blocks });
+                    usedRows.add(r.key);
+                }
+            }
+        }
+        for (const key of Object.keys(cells)) {
+            cells[key].exceptions = (cells[key].exceptions || []).filter(e => usedRows.has(e.row));
+        }
+        return Object.assign({}, data, {
+            periods,
+            rows: (data.rows || []).filter(r => usedRows.has(r.key)),
+            cells,
+        });
+    }
+
+    function rhymeChars(rb) {
+        const set = new Set();
+        for (const g of rb.groups || []) {
+            for (const ch of Array.from(g.chars || "")) set.add(ch);
+        }
+        return set;
+    }
+
+    function jaccard(a, b) {
+        if (!a.size || !b.size) return 0;
+        let inter = 0;
+        for (const x of a) if (b.has(x)) inter++;
+        return inter / (a.size + b.size - inter);
+    }
+
+    function buildEdges(nodeList) {
+        const byPeriod = new Map();
+        for (const n of nodeList) {
+            if (!byPeriod.has(n.periodIndex)) byPeriod.set(n.periodIndex, []);
+            byPeriod.get(n.periodIndex).push(n);
+        }
+        const periodIdxs = Array.from(byPeriod.keys()).sort((a, b) => a - b);
+        const edges = [];
+        const seen = new Set();
+        for (let pi = 0; pi + 1 < periodIdxs.length; pi++) {
+            const lefts = byPeriod.get(periodIdxs[pi]) || [];
+            const rights = byPeriod.get(periodIdxs[pi + 1]) || [];
+            for (const ln of lefts) {
+                const add = (rn, kind, weight) => {
+                    const key = `${ln.id}>${rn.id}`;
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    edges.push({ from: ln, to: rn, kind, weight });
+                };
+                for (const rn of rights) {
+                    if (rn.rhyme === ln.rhyme) add(rn, "same", 1);
+                }
+                const sims = [];
+                for (const rn of rights) {
+                    if (rn.rhyme === ln.rhyme) continue;
+                    const sim = jaccard(ln.chars, rn.chars);
+                    if (sim >= 0.42) sims.push({ rn, sim });
+                }
+                sims.sort((a, b) => b.sim - a.sim);
+                for (const { rn, sim } of sims.slice(0, 2)) add(rn, "similar", sim);
+            }
+        }
+        return edges;
+    }
+
+    function drawEdges(container, nodeList) {
+        const grid = container.querySelector(".historical-grid");
+        if (!grid) return;
+        const old = grid.querySelector(".hist-edges-svg");
+        if (old) old.remove();
+        const svg = document.createElementNS(SVG_NS, "svg");
+        svg.setAttribute("class", "hist-edges-svg");
+        const width = grid.scrollWidth;
+        const height = grid.scrollHeight;
+        svg.setAttribute("width", String(width));
+        svg.setAttribute("height", String(height));
+        svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+        grid.appendChild(svg);
+        const base = grid.getBoundingClientRect();
+        const positions = new Map();
+        for (const n of nodeList) {
+            const el = document.getElementById(n.id);
+            if (!el) continue;
+            const r = el.getBoundingClientRect();
+            if (!r.width && !r.height) continue;
+            positions.set(n.id, {
+                left: r.left - base.left,
+                right: r.right - base.left,
+                top: r.top - base.top,
+                bottom: r.bottom - base.top,
+                cy: (r.top + r.bottom) / 2 - base.top,
+            });
+        }
+        for (const e of buildEdges(nodeList)) {
+            const a = positions.get(e.from.id);
+            const b = positions.get(e.to.id);
+            if (!a || !b) continue;
+            const x1 = a.right + 2;
+            const y1 = a.cy;
+            const x2 = b.left - 2;
+            const y2 = b.cy;
+            const dx = Math.max(26, (x2 - x1) * 0.45);
+            const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+            const path = document.createElementNS(SVG_NS, "path");
+            path.setAttribute("d", d);
+            path.setAttribute("fill", "none");
+            const stroke = e.kind === "same" ? "#7b6b54" : "#3f78b5";
+            if (e.kind === "same") {
+                path.setAttribute("stroke-width", "1.25");
+                path.setAttribute("stroke-opacity", "0.48");
+            } else {
+                path.setAttribute("stroke-width", "1");
+                path.setAttribute("stroke-opacity", "0.36");
+                path.setAttribute("stroke-dasharray", "4 3");
+            }
+            path.setAttribute("stroke", stroke);
+            svg.appendChild(path);
+            for (const [cx, cy] of [[x1, y1], [x2, y2]]) {
+                const dot = document.createElementNS(SVG_NS, "circle");
+                dot.setAttribute("cx", String(cx));
+                dot.setAttribute("cy", String(cy));
+                dot.setAttribute("r", "2.2");
+                dot.setAttribute("fill", stroke);
+                dot.setAttribute("fill-opacity", "0.85");
+                svg.appendChild(dot);
+            }
+        }
+    }
+
+    function nodeLines(rb) {
+        const groups = rb.groups || [];
+        const parts = groups.map(g => {
+            const sf = g.sf && g.sf !== "?" ? g.sf + ":" : "";
+            return sf + g.chars;
+        });
+        return parts.join(" ");
+    }
+
+    function renderNode(rb, ci, nodeMeta, nodeSerial) {
+        const id = `hist-node-${nodeSerial.n++}`;
+        const chars = rhymeChars(rb);
+        const sfCount = new Set((rb.groups || []).map(g => g.sf).filter(s => s && s !== "?")).size;
+        nodeMeta.push({ id, rhyme: rb.r, periodIndex: ci, chars });
+        const collapsed = chars.size > 120 ? " collapsed" : "";
+        const toggle = collapsed ? "▸" : "▾";
+        const body = (rb.groups || []).map(g => {
+            const sf = g.sf && g.sf !== "?"
+                ? `<span class="hist-sf">${esc(g.sf)}</span>`
+                : "";
+            return `<span class="hist-sf-group">${sf}${esc(g.chars)}</span>`;
+        }).join(" ");
+        return `<div class="hist-node${collapsed}" id="${id}" data-rhyme="${esc(rb.r)}" data-period="${ci}">
+            <div class="hist-node-head" title="點擊摺叠／展開">
+                <span class="hist-node-title">${esc(rb.r)}</span>
+                <span class="hist-node-summary">${chars.size}字/${sfCount}符 <span class="hist-node-toggle">${toggle}</span></span>
+            </div>
+            <div class="hist-node-body">${body}</div>
+        </div>`;
+    }
+
+    function renderData(container, data, jsonUrl, options) {
+        const periods = data.periods || [];
+        const rows = data.rows || [];
+        const cells = data.cells || {};
+        const gridTemplate = `86px repeat(${periods.length}, 300px)`;
+        const nodeMeta = [];
+        const nodeSerial = { n: 0 };
+        const header = `<div class="hist-row hist-header" style="grid-template-columns:${gridTemplate}">
+            <div class="hist-corner">上古韻部</div>
+            ${periods.map(p => `<div class="hist-period" style="background:${esc(p.color || "#eee")}">
+                <div class="hist-period-name">${esc(p.label)}</div>
+                <div class="hist-period-dates">${esc(p.dates || "")}</div>
+            </div>`).join("")}
+        </div>`;
+        const body = rows.map(r => {
+            const cellHtml = periods.map((p, ci) => {
+                const cell = cells[`${p.key}|${r.key}`];
+                if (!cell) return `<div class="hist-period-cell"></div>`;
+                const groups = (cell.sources || []).map(block => {
+                    const title = block.source ? `<div class="hist-group-title">${esc(block.source)}</div>` : "";
+                    const nodes = (block.rhymes || [])
+                        .map(rb => renderNode(rb, ci, nodeMeta, nodeSerial)).join("");
+                    return `<div class="hist-group">${title}<div class="hist-rhyme-nodes">${nodes}</div></div>`;
+                }).join("");
+                const cross = (cell.exceptions || []).length
+                    ? `<div class="hist-cross-wrap">${cell.exceptions.map(e => {
+                        const itemList = (items) => (items || []).map(x =>
+                            `<span class="hist-cross-r">${esc(x.r)}</span>:${esc(x.chars)}`).join(" ");
+                        const exampleList = (e.examples || []).map(ex => {
+                            const here = (ex.here || []).map(x => `${x.r}:${x.chars}`).join(" ");
+                            const other = (ex.other || []).map(x => `${x.r}:${x.chars}`).join(" ");
+                            return `<div class="hist-cross-line">例：${esc(here)} ／ ${esc(other)}</div>`;
+                        }).join("");
+                        return `<details class="hist-cross-node"><summary>跨部同押：${esc(e.row)} ${e.count}次</summary><div class="hist-cross-body">
+                            <div class="hist-cross-line"><b>本部韻</b> ${itemList(e.here)}</div>
+                            <div class="hist-cross-line"><b>${esc(e.row)}韻</b> ${itemList(e.other)}</div>
+                            ${exampleList}
+                        </div></details>`;
+                    }).join("")}</div>`
+                    : "";
+                return `<div class="hist-period-cell">${groups}${cross}</div>`;
+            }).join("");
+            return `<div class="hist-row" style="grid-template-columns:${gridTemplate}">
+                <div class="hist-row-label">${esc(r.label)}</div>${cellHtml}
+            </div>`;
+        }).join("");
+
+        const stats = data.stats || {};
+        const periodNames = periods.map(p => p.label).join("、") || "（無）";
+        const allowed = Array.isArray(options && options.allowed_rhymes) ? options.allowed_rhymes : null;
+        const filterSummary = [
+            `欄位：${periodNames}`,
+            allowed ? `韻篩選：${allowed.length} 韻（${allowed.join("")}）` : "韻篩選：全部",
+        ].join("；");
+        container.innerHTML = `
+            <div class="historical-map-shell">
+                <div class="historical-map-toolbar">
+                    <div>
+                        <strong>${esc(data.title || "歷代韻部分合圖")}</strong>
+                        <span class="hist-hint">每列＝上古韻部；每部由多個中古韻格子組成（點格子可摺叠）；連線＝相鄰時期同韻或字表相近；虛線為字表相似。</span>
+                    </div>
+                    <div class="hist-actions">
+                        <button class="contact-tab" id="hist-collapse-all">全部摺叠</button>
+                        <button class="contact-tab" id="hist-expand-all">全部展開</button>
+                        <button class="contact-tab" id="hist-download-drawio">下載可編輯 drawio</button>
+                        <button class="contact-tab" id="hist-download-json">下載目前 JSON</button>
+                    </div>
+                </div>
+                <div class="hist-filter-summary">${esc(filterSummary)}</div>
+                <div class="historical-map-scroll">
+                    <div class="historical-grid">${header}${body}</div>
+                </div>
+                <div class="hist-footnote">顯示 ${rows.length} 個上古韻部列、${periods.length} 個時期；字表 token ${stats.token_assignments || 0} 次（自動歸部，未分類字 ${stats.unclassified_chars || stats.unknown_chars || 0} 次）。</div>
+            </div>`;
+
+        const grid = container.querySelector(".historical-grid");
+        const refreshEdges = () => {
+            if (grid) requestAnimationFrame(() => drawEdges(container, nodeMeta));
+        };
+        for (const head of container.querySelectorAll(".hist-node-head")) {
+            head.addEventListener("click", () => {
+                const node = head.closest(".hist-node");
+                if (!node) return;
+                node.classList.toggle("collapsed");
+                const t = head.querySelector(".hist-node-toggle");
+                if (t) t.textContent = node.classList.contains("collapsed") ? "▸" : "▾";
+                refreshEdges();
+            });
+        }
+        const collapseAll = container.querySelector("#hist-collapse-all");
+        if (collapseAll) {
+            collapseAll.addEventListener("click", () => {
+                for (const n of container.querySelectorAll(".hist-node")) {
+                    n.classList.add("collapsed");
+                    const t = n.querySelector(".hist-node-toggle");
+                    if (t) t.textContent = "▸";
+                }
+                refreshEdges();
+            });
+        }
+        const expandAll = container.querySelector("#hist-expand-all");
+        if (expandAll) {
+            expandAll.addEventListener("click", () => {
+                for (const n of container.querySelectorAll(".hist-node")) {
+                    n.classList.remove("collapsed");
+                    const t = n.querySelector(".hist-node-toggle");
+                    if (t) t.textContent = "▾";
+                }
+                refreshEdges();
+            });
+        }
+        const dl = container.querySelector("#hist-download-drawio");
+        if (dl) {
+            dl.addEventListener("click", () => {
+                downloadText("歷代韻部分合圖.drawio", buildDrawio(data), "application/xml");
+            });
+        }
+        const dlJson = container.querySelector("#hist-download-json");
+        if (dlJson) {
+            dlJson.addEventListener("click", () => {
+                downloadText("歷代韻部分合圖.json", JSON.stringify(data), "application/json");
+            });
+        }
+        if (grid) drawEdges(container, nodeMeta);
+        refreshEdges();
+        if (window.ResizeObserver && grid) {
+            if (container._histRO) container._histRO.disconnect();
+            container._histRO = new ResizeObserver(refreshEdges);
+            container._histRO.observe(grid);
+        }
+    }
+
+    function escXml(s) {
+        return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function escHtml(s) {
+        return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function estimateNodeHeight(rb, charsPerLine) {
+        let visual = 0;
+        for (const g of rb.groups || []) {
+            const text = (g.sf && g.sf !== "?" ? g.sf + ":" : "") + (g.chars || "");
+            visual += Math.max(1, Math.ceil(Array.from(text).length / charsPerLine));
+        }
+        return Math.max(44, 22 + visual * 12 + 16);
+    }
+
+    function buildDrawio(data) {
+        const periods = data.periods || [];
+        const rows = data.rows || [];
+        const cells = data.cells || {};
+        const colW = 540;
+        const colGap = 210; // 相鄰朝代間距，留給連線與端點
+        const left = 92;
+        const top = 82;
+        const rowGap = 30;
+        const groupPad = 8;
+        const groupW = colW - 2 * groupPad;
+        const nodeW = groupW - 2 * groupPad;
+        const charsPerLine = 34;
+
+        const layouts = [];
+        const rowHeights = [];
+        for (const r of rows) {
+            let rowH = 80;
+            const periodLayouts = [];
+            periods.forEach((p, ci) => {
+                const cell = cells[`${p.key}|${r.key}`];
+                const colX = left + ci * (colW + colGap);
+                if (!cell) {
+                    periodLayouts.push(null);
+                    return;
+                }
+                let cy = 0;
+                const groups = [];
+                for (const block of cell.sources || []) {
+                    const titleH = 24;
+                    const nodes = [];
+                    let nodeY = titleH;
+                    for (const rb of block.rhymes || []) {
+                        const h = estimateNodeHeight(rb, charsPerLine);
+                        nodes.push({ rb, x: colX + groupPad + 2, y: cy + nodeY, w: nodeW - 4, h });
+                        nodeY += h + 6;
+                    }
+                    const gh = Math.max(titleH + 20, nodeY + 6);
+                    groups.push({ block, x: colX, y: cy, w: groupW, h: gh, nodes });
+                    cy += gh + 10;
+                }
+                let crossLines = [];
+                if ((cell.exceptions || []).length) {
+                    for (const e of cell.exceptions) {
+                        crossLines.push(`跨部同押：${e.row} ${e.count}次`);
+                        const fmt = (items) => (items || []).map(x => `${x.r}:${x.chars}`).join(" ");
+                        if ((e.here || []).length) crossLines.push(`  本部韻 ${fmt(e.here)}`);
+                        if ((e.other || []).length) crossLines.push(`  ${e.row}韻 ${fmt(e.other)}`);
+                        for (const ex of (e.examples || []).slice(0, 2)) {
+                            const here = (ex.here || []).map(x => `${x.r}:${x.chars}`).join(" ");
+                            const other = (ex.other || []).map(x => `${x.r}:${x.chars}`).join(" ");
+                            crossLines.push(`  例：${here} ／ ${other}`);
+                        }
+                    }
+                }
+                let cross = null;
+                if (crossLines.length) {
+                    const text = crossLines.join(String.fromCharCode(10));
+                    const visual = crossLines.reduce((n, line) => n + Math.max(1, Math.ceil(Array.from(line).length / 37)), 0);
+                    const ch = Math.max(28, visual * 12 + 16);
+                    cross = { text, x: colX, y: cy, w: groupW, h: ch };
+                    cy += ch + 8;
+                }
+                periodLayouts.push({ groups, cross, height: cy });
+                rowH = Math.max(rowH, cy);
+            });
+            layouts.push(periodLayouts);
+            rowHeights.push(rowH);
+        }
+        const rowTops = [];
+        let y = top;
+        for (const h of rowHeights) {
+            rowTops.push(y);
+            y += h + rowGap;
+        }
+        const H = y + 24;
+        const W = left + periods.length * (colW + colGap);
+        const out = [];
+        out.push('<?xml version="1.0" encoding="UTF-8"?>');
+        out.push('<mxfile host="app.diagrams.net" modified="2026-12-26T00:00:00.000Z" agent="yunpu" version="24.0.0" type="device">');
+        out.push('  <diagram id="historical-rhyme-map" name="歷代韻部分合圖">');
+        out.push(`    <mxGraphModel dx="1600" dy="1000" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="0" page="1" pageScale="1" pageWidth="${W}" pageHeight="${H}" math="0" shadow="0">`);
+        out.push('      <root><mxCell id="0" /><mxCell id="1" parent="0" />');
+
+        periods.forEach((p, ci) => {
+            const x = left + ci * (colW + colGap);
+            const text = p.label + String.fromCharCode(10) + (p.dates || "");
+            const val = escXml(text).split(String.fromCharCode(10)).join("&#10;");
+            out.push(`<mxCell id="col${ci}" value="${val}" style="rounded=1;arcSize=8;whiteSpace=wrap;html=1;fillColor=${p.color || "#eee"};strokeColor=#8a7f6a;fontSize=13;fontStyle=1;" vertex="1" parent="1"><mxGeometry x="${x}" y="16" width="${colW - 2}" height="44" as="geometry" /></mxCell>`);
+        });
+        rows.forEach((r, ri) => {
+            out.push(`<mxCell id="row${ri}" value="${escXml(r.label)}" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;fontSize=14;fontStyle=1;fontColor=#5c4b35;" vertex="1" parent="1"><mxGeometry x="6" y="${rowTops[ri]}" width="78" height="${rowHeights[ri]}" as="geometry" /></mxCell>`);
+        });
+
+        const edgeNodes = [];
+        layouts.forEach((periodLayouts, ri) => {
+            periodLayouts.forEach((layout, ci) => {
+                if (!layout) return;
+                const yBase = rowTops[ri];
+                layout.groups.forEach((g, gi) => {
+                    const gx = g.x;
+                    const gy = yBase + g.y;
+                    if (g.block.source) {
+                        // 部的背景透明，避免遮住連線端點；小圓角虛線框
+                        out.push(`<mxCell id="g_${ri}_${ci}_${gi}" value="${escXml("〔" + g.block.source + "〕")}" style="rounded=1;arcSize=4;dashed=1;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=6;spacingTop=3;fontSize=10;fontStyle=1;fontColor=#6b5a40;fillColor=none;strokeColor=#cbbda6;" vertex="1" parent="1"><mxGeometry x="${gx}" y="${gy}" width="${g.w}" height="${g.h}" as="geometry" /></mxCell>`);
+                    }
+                    g.nodes.forEach((n, ni) => {
+                        const nid = `n_${ri}_${ci}_${gi}_${ni}`;
+                        const rb = n.rb;
+                        const body = (rb.groups || []).map(gg => {
+                            const sf = gg.sf && gg.sf !== "?" ? `<font color="#9a7c55">${escXml(gg.sf)}:</font>` : "";
+                            return sf + escXml(gg.chars);
+                        }).join(" ");
+                        const labelHtml = `<div style="line-height:1.18"><b>${escHtml(rb.r)}</b> <font color="#8a7b68" style="font-size:8px">${rhymeChars(rb).size}字</font><br>${body}</div>`;
+                        const style = "rounded=1;arcSize=3;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=7;fontSize=9;fontFamily=Noto Sans Mono,monospace;fillColor=#fffdf8;strokeColor=#b8aa93;";
+                        out.push(`<mxCell id="${nid}" value="${escXml(labelHtml)}" style="${style}" vertex="1" parent="1"><mxGeometry x="${n.x}" y="${yBase + n.y}" width="${n.w}" height="${n.h}" as="geometry" /></mxCell>`);
+                        edgeNodes.push({ id: nid, rhyme: rb.r, periodIndex: ci, chars: rhymeChars(rb) });
+                    });
+                });
+                if (layout.cross) {
+                    const cr = layout.cross;
+                    const html = escHtml(cr.text).split(String.fromCharCode(10)).join("<br>");
+                    out.push(`<mxCell id="x_${ri}_${ci}" value="${escXml(html)}" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;fontSize=8;fontColor=#b33;spacing=3;" vertex="1" parent="1"><mxGeometry x="${cr.x}" y="${yBase + cr.y}" width="${cr.w}" height="${cr.h}" as="geometry" /></mxCell>`);
+                }
+            });
+        });
+
+        buildEdges(edgeNodes).forEach((e, idx) => {
+            const style = e.kind === "same"
+                ? "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=5;endSize=5;html=1;strokeColor=#7b6b54;strokeWidth=1.2;opacity=55;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
+                : "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#3f78b5;strokeWidth=1;dashed=1;opacity=40;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;";
+            out.push(`<mxCell id="e_${idx}" style="${style}" edge="1" parent="1" source="${e.from.id}" target="${e.to.id}"><mxGeometry relative="1" as="geometry" /></mxCell>`);
+        });
+
+        out.push('      </root>');
+        out.push('    </mxGraphModel>');
+        out.push('  </diagram>');
+        out.push('</mxfile>');
+        return out.join(String.fromCharCode(10));
+    }
+
+    function downloadText(filename, text, mime) {
+        const blob = new Blob([text], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function render(container, jsonUrl, _drawioUrl, optionsJson) {
+        container.innerHTML = '<div class="hist-loading">正在載入歷代韻部分合資料…</div>';
+        try {
+            const resp = await fetch(withVersion(jsonUrl), { cache: "no-store" });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            const raw = await resp.json();
+            let options = {};
+            try { options = optionsJson ? JSON.parse(optionsJson) : {}; } catch (_e) {}
+            const data = filterData(raw, options);
+            renderData(container, data, jsonUrl, options);
+        } catch (err) {
+            container.innerHTML = `<div class="hist-error">載入歷代韻部分合資料失敗：${esc(err && err.message || err)}</div>`;
+        }
+    }
+
+    global.yunpuHistoricalMap = { render, renderHistoricalRhymeMap: render };
+})(window);
