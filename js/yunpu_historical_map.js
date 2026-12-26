@@ -80,6 +80,13 @@
         return inter / (a.size + b.size - inter);
     }
 
+    function sharedCount(a, b) {
+        if (!a || !b || !a.size || !b.size) return 0;
+        let n = 0;
+        for (const x of a) if (b.has(x)) n++;
+        return n;
+    }
+
     function buildEdges(nodeList) {
         const byPeriod = new Map();
         for (const n of nodeList) {
@@ -100,13 +107,17 @@
                     edges.push({ from: ln, to: rn, kind, weight });
                 };
                 for (const rn of rights) {
-                    if (rn.rhyme === ln.rhyme) add(rn, "same", 1);
+                    if (rn.rhyme === ln.rhyme) {
+                        const hasShared = sharedCount(ln.chars, rn.chars) > 0
+                            || sharedCount(ln.sfs, rn.sfs) > 0;
+                        add(rn, hasShared ? "same" : "same-weak", 1);
+                    }
                 }
                 const sims = [];
                 for (const rn of rights) {
                     if (rn.rhyme === ln.rhyme) continue;
                     const sim = jaccard(ln.chars, rn.chars);
-                    if (sim >= 0.55) sims.push({ rn, sim });
+                    if (sim >= 0.55 && sharedCount(ln.sfs, rn.sfs) > 0) sims.push({ rn, sim });
                 }
                 sims.sort((a, b) => b.sim - a.sim);
                 for (const { rn, sim } of sims.slice(0, 1)) add(rn, "similar", sim);
@@ -160,10 +171,14 @@
             const path = document.createElementNS(SVG_NS, "path");
             path.setAttribute("d", d);
             path.setAttribute("fill", "none");
-            const stroke = e.kind === "same" ? "#7b6b54" : "#3f78b5";
+            const stroke = e.kind === "same" ? "#7b6b54" : (e.kind === "same-weak" ? "#c08a3e" : "#3f78b5");
             if (e.kind === "same") {
                 path.setAttribute("stroke-width", "1.25");
                 path.setAttribute("stroke-opacity", "0.48");
+            } else if (e.kind === "same-weak") {
+                path.setAttribute("stroke-width", "1");
+                path.setAttribute("stroke-opacity", "0.55");
+                path.setAttribute("stroke-dasharray", "4 3");
             } else {
                 path.setAttribute("stroke-width", "1");
                 path.setAttribute("stroke-opacity", "0.36");
@@ -216,8 +231,9 @@
     function renderNode(rb, ci, nodeMeta, nodeSerial) {
         const id = `hist-node-${nodeSerial.n++}`;
         const chars = rhymeChars(rb);
-        const sfCount = new Set((rb.groups || []).map(g => g.sf).filter(s => s && s !== "?")).size;
-        nodeMeta.push({ id, rhyme: rb.r, periodIndex: ci, chars });
+        const sfs = new Set((rb.groups || []).map(g => g.sf).filter(s => s && s !== "?"));
+        const sfCount = sfs.size;
+        nodeMeta.push({ id, rhyme: rb.r, periodIndex: ci, chars, sfs });
         const collapsed = chars.size > 120 ? " collapsed" : "";
         const toggle = collapsed ? "▸" : "▾";
         const body = (rb.groups || []).map(g => {
@@ -258,27 +274,27 @@
                     const title = block.source ? `<div class="hist-group-title">${esc(block.source)}</div>` : "";
                     const nodes = (block.rhymes || [])
                         .map(rb => renderNode(rb, ci, nodeMeta, nodeSerial)).join("");
-                    return `<div class="hist-group">${title}<div class="hist-rhyme-nodes">${nodes}</div></div>`;
+                    const clean = (items) => (items || []).filter(x => x.r && x.r !== "?");
+                    const cross = (block.cross || []).length
+                        ? `<div class="hist-cross-wrap">${block.cross.map(e => {
+                            const itemList = (items) => clean(items).map(x =>
+                                `<span class="hist-cross-r">${esc(x.r)}</span>:${esc(x.chars)}`).join(" ");
+                            const exampleList = (e.examples || []).map(ex => {
+                                const here = clean(ex.here).map(x => `${x.r}:${x.chars}`).join(" ");
+                                const other = clean(ex.other).map(x => `${x.r}:${x.chars}`).join(" ");
+                                if (!here && !other) return "";
+                                return `<div class="hist-cross-line">例：${esc(here)} ／ ${esc(other)}</div>`;
+                            }).join("");
+                            return `<details class="hist-cross-node"><summary>跨部同押：${esc(e.row)} ${e.count}次</summary><div class="hist-cross-body">
+                                <div class="hist-cross-line"><b>本部韻</b> ${itemList(e.here)}</div>
+                                <div class="hist-cross-line"><b>${esc(e.row)}韻</b> ${itemList(e.other)}</div>
+                                ${exampleList}
+                            </div></details>`;
+                        }).join("")}</div>`
+                        : "";
+                    return `<div class="hist-group">${title}<div class="hist-rhyme-nodes">${nodes}</div>${cross}</div>`;
                 }).join("");
-                const cross = (cell.exceptions || []).length
-                    ? `<div class="hist-cross-wrap">${cell.exceptions.map(e => {
-                        const clean = (items) => (items || []).filter(x => x.r && x.r !== "?");
-                        const itemList = (items) => clean(items).map(x =>
-                            `<span class="hist-cross-r">${esc(x.r)}</span>:${esc(x.chars)}`).join(" ");
-                        const exampleList = (e.examples || []).map(ex => {
-                            const here = clean(ex.here).map(x => `${x.r}:${x.chars}`).join(" ");
-                            const other = clean(ex.other).map(x => `${x.r}:${x.chars}`).join(" ");
-                            if (!here && !other) return "";
-                            return `<div class="hist-cross-line">例：${esc(here)} ／ ${esc(other)}</div>`;
-                        }).join("");
-                        return `<details class="hist-cross-node"><summary>跨部同押：${esc(e.row)} ${e.count}次</summary><div class="hist-cross-body">
-                            <div class="hist-cross-line"><b>本部韻</b> ${itemList(e.here)}</div>
-                            <div class="hist-cross-line"><b>${esc(e.row)}韻</b> ${itemList(e.other)}</div>
-                            ${exampleList}
-                        </div></details>`;
-                    }).join("")}</div>`
-                    : "";
-                return `<div class="hist-period-cell">${groups}${cross}</div>`;
+                return `<div class="hist-period-cell">${groups}</div>`;
             }).join("");
             return `<div class="hist-row" style="grid-template-columns:${gridTemplate}">
                 <div class="hist-row-label">${esc(r.label)}</div>${cellHtml}
@@ -297,7 +313,7 @@
                 <div class="historical-map-toolbar">
                     <div>
                         <strong>${esc(data.title || "歷代韻部分合圖")}</strong>
-                        <span class="hist-hint">每列＝上古韻部；每部由多個中古韻格子組成（點格子可摺叠）；連線＝相鄰時期同韻或字表相近；虛線為字表相似。</span>
+                        <span class="hist-hint">每列＝上古韻部；每部由多個中古韻格子上下組成（點 toggle 摺叠，點格子高亮連線）；實線＝同韻且共字／聲符，橙虛線＝同韻但無共字／聲符，藍虛線＝字表相似。</span>
                     </div>
                     <div class="hist-actions">
                         <button class="contact-tab" id="hist-collapse-all">全部摺叠</button>
@@ -452,15 +468,11 @@
                         nodes.push({ rb, x: colX + 2, y: cy + nodeY, w: groupW - 4, h });
                         nodeY += h;
                     }
-                    const gh = Math.max(titleH + 20, nodeY + 2);
-                    groups.push({ block, x: colX, y: cy, w: groupW, h: gh, nodes });
-                    cy += gh + 10;
-                }
-                let crossLines = [];
-                if ((cell.exceptions || []).length) {
-                    for (const e of cell.exceptions) {
+                    let crossBox = null;
+                    const clean = (items) => (items || []).filter(x => x.r && x.r !== "?");
+                    const crossLines = [];
+                    for (const e of block.cross || []) {
                         crossLines.push(`跨部同押：${e.row} ${e.count}次`);
-                        const clean = (items) => (items || []).filter(x => x.r && x.r !== "?");
                         const fmt = (items) => clean(items).map(x => `${x.r}:${x.chars}`).join(" ");
                         if (clean(e.here).length) crossLines.push(`  本部韻 ${fmt(e.here)}`);
                         if (clean(e.other).length) crossLines.push(`  ${e.row}韻 ${fmt(e.other)}`);
@@ -470,16 +482,17 @@
                             if (here || other) crossLines.push(`  例：${here} ／ ${other}`);
                         }
                     }
+                    if (crossLines.length) {
+                        const visual = crossLines.reduce((n, line) => n + Math.max(1, Math.ceil(Array.from(line).length / 32)), 0);
+                        const ch = Math.max(28, visual * 12 + 14);
+                        crossBox = { text: crossLines.join(String.fromCharCode(10)), y: cy + nodeY + 4, h: ch };
+                        nodeY += ch + 6;
+                    }
+                    const gh = Math.max(titleH + 20, nodeY + 2);
+                    groups.push({ block, x: colX, y: cy, w: groupW, h: gh, nodes, crossBox });
+                    cy += gh + 10;
                 }
-                let cross = null;
-                if (crossLines.length) {
-                    const text = crossLines.join(String.fromCharCode(10));
-                    const visual = crossLines.reduce((n, line) => n + Math.max(1, Math.ceil(Array.from(line).length / 37)), 0);
-                    const ch = Math.max(28, visual * 12 + 16);
-                    cross = { text, x: colX, y: cy, w: groupW, h: ch };
-                    cy += ch + 8;
-                }
-                periodLayouts.push({ groups, cross, height: cy });
+                periodLayouts.push({ groups, height: cy });
                 rowH = Math.max(rowH, cy);
             });
             layouts.push(periodLayouts);
@@ -532,21 +545,27 @@
                         const labelHtml = `<div style="line-height:1.18"><b>${escHtml(rb.r)}</b> <font color="#8a7b68" style="font-size:8px">${rhymeChars(rb).size}字</font><br>${body}</div>`;
                         const style = "rounded=0;arcSize=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=7;fontSize=9;fontFamily=Noto Sans Mono,monospace;fillColor=#fffdf8;strokeColor=#b8aa93;";
                         out.push(`<mxCell id="${nid}" value="${escXml(labelHtml)}" style="${style}" vertex="1" parent="1"><mxGeometry x="${n.x}" y="${yBase + n.y}" width="${n.w}" height="${n.h}" as="geometry" /></mxCell>`);
-                        edgeNodes.push({ id: nid, rhyme: rb.r, periodIndex: ci, chars: rhymeChars(rb) });
+                        edgeNodes.push({
+                            id: nid, rhyme: rb.r, periodIndex: ci,
+                            chars: rhymeChars(rb),
+                            sfs: new Set((rb.groups || []).map(gg => gg.sf).filter(x => x && x !== "?")),
+                        });
                     });
+                    if (g.crossBox) {
+                        const cr = g.crossBox;
+                        const html = escHtml(cr.text).split(String.fromCharCode(10)).join("<br>");
+                        out.push(`<mxCell id="x_${ri}_${ci}_${gi}" value="${escXml(html)}" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;fontSize=8;fontColor=#b33;spacing=2;" vertex="1" parent="1"><mxGeometry x="${gx + 4}" y="${yBase + cr.y}" width="${g.w - 8}" height="${cr.h}" as="geometry" /></mxCell>`);
+                    }
                 });
-                if (layout.cross) {
-                    const cr = layout.cross;
-                    const html = escHtml(cr.text).split(String.fromCharCode(10)).join("<br>");
-                    out.push(`<mxCell id="x_${ri}_${ci}" value="${escXml(html)}" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=top;fontSize=8;fontColor=#b33;spacing=3;" vertex="1" parent="1"><mxGeometry x="${cr.x}" y="${yBase + cr.y}" width="${cr.w}" height="${cr.h}" as="geometry" /></mxCell>`);
-                }
             });
         });
 
         buildEdges(edgeNodes).forEach((e, idx) => {
             const style = e.kind === "same"
                 ? "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=5;endSize=5;html=1;strokeColor=#7b6b54;strokeWidth=1.2;opacity=55;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
-                : "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#3f78b5;strokeWidth=1;dashed=1;opacity=40;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;";
+                : (e.kind === "same-weak"
+                    ? "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#c08a3e;strokeWidth=1;dashed=1;opacity=55;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
+                    : "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#3f78b5;strokeWidth=1;dashed=1;opacity=40;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;");
             out.push(`<mxCell id="e_${idx}" style="${style}" edge="1" parent="1" source="${e.from.id}" target="${e.to.id}"><mxGeometry relative="1" as="geometry" /></mxCell>`);
         });
 
