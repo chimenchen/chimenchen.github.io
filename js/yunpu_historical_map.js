@@ -176,9 +176,9 @@
                 path.setAttribute("stroke-width", "1.25");
                 path.setAttribute("stroke-opacity", "0.48");
             } else if (e.kind === "same-weak") {
-                path.setAttribute("stroke-width", "1");
-                path.setAttribute("stroke-opacity", "0.55");
-                path.setAttribute("stroke-dasharray", "4 3");
+                path.setAttribute("stroke-width", "0.9");
+                path.setAttribute("stroke-opacity", "0.22");
+                path.setAttribute("stroke-dasharray", "3 3");
             } else {
                 path.setAttribute("stroke-width", "1");
                 path.setAttribute("stroke-opacity", "0.36");
@@ -238,7 +238,7 @@
         const toggle = collapsed ? "▸" : "▾";
         const body = (rb.groups || []).map(g => {
             const sf = g.sf && g.sf !== "?"
-                ? `<span class="hist-sf">${esc(g.sf)}</span>`
+                ? `<span class="hist-sf">[${esc(g.sf)}]</span>`
                 : "";
             return `<span class="hist-sf-group">${sf}${esc(g.chars)}</span>`;
         }).join(" ");
@@ -250,6 +250,26 @@
             </div>
             <div class="hist-node-body">${body}</div>
         </div>`;
+    }
+
+    function fmtGroupsHtml(groups, fallback) {
+        if (Array.isArray(groups) && groups.length) {
+            return groups.map(g => {
+                const sf = g.sf && g.sf !== "?"
+                    ? `<span class="hist-sf">[${esc(g.sf)}]</span>`
+                    : "";
+                return `${sf}${esc(g.chars)}`;
+            }).join(" ");
+        }
+        return esc(fallback || "");
+    }
+
+    function fmtGroupsPlain(item) {
+        if (Array.isArray(item.groups) && item.groups.length) {
+            return item.groups.map(g =>
+                (g.sf && g.sf !== "?" ? `[${g.sf}]` : "") + g.chars).join(" ");
+        }
+        return item.chars || "";
     }
 
     function renderData(container, data, jsonUrl, options) {
@@ -278,10 +298,10 @@
                     const cross = (block.cross || []).length
                         ? `<div class="hist-cross-wrap">${block.cross.map(e => {
                             const itemList = (items) => clean(items).map(x =>
-                                `<span class="hist-cross-r">${esc(x.r)}</span>:${esc(x.chars)}`).join(" ");
+                                `<span class="hist-cross-r">${esc(x.r)}</span> ${fmtGroupsHtml(x.groups, x.chars)}`).join(" ");
                             const exampleList = (e.examples || []).map(ex => {
-                                const here = clean(ex.here).map(x => `${x.r}:${x.chars}`).join(" ");
-                                const other = clean(ex.other).map(x => `${x.r}:${x.chars}`).join(" ");
+                                const here = clean(ex.here).map(x => `${x.r} ${fmtGroupsPlain(x)}`).join(" ");
+                                const other = clean(ex.other).map(x => `${x.r} ${fmtGroupsPlain(x)}`).join(" ");
                                 if (!here && !other) return "";
                                 return `<div class="hist-cross-line">例：${esc(here)} ／ ${esc(other)}</div>`;
                             }).join("");
@@ -292,12 +312,19 @@
                             </div></details>`;
                         }).join("")}</div>`
                         : "";
-                    return `<div class="hist-group">${title}<div class="hist-rhyme-nodes">${nodes}</div>${cross}</div>`;
+                    const sep = cross ? '<hr class="hist-cross-sep" />' : "";
+                    return `<div class="hist-group">${title}<div class="hist-rhyme-nodes">${nodes}</div>${sep}${cross}</div>`;
                 }).join("");
                 return `<div class="hist-period-cell">${groups}</div>`;
             }).join("");
-            return `<div class="hist-row" style="grid-template-columns:${gridTemplate}">
-                <div class="hist-row-label">${esc(r.label)}</div>${cellHtml}
+            return `<div class="hist-row" data-row-key="${esc(r.key)}" style="grid-template-columns:${gridTemplate}">
+                <div class="hist-row-label">
+                    <span class="hist-row-label-text">${esc(r.label)}</span>
+                    <span class="hist-row-controls">
+                        <button class="hist-row-btn hist-row-up" title="上移">▲</button>
+                        <button class="hist-row-btn hist-row-down" title="下移">▼</button>
+                    </span>
+                </div>${cellHtml}
             </div>`;
         }).join("");
 
@@ -316,6 +343,7 @@
                         <span class="hist-hint">每列＝上古韻部；每部由多個中古韻格子上下組成（點 toggle 摺叠，點格子高亮連線）；實線＝同韻且共字／聲符，橙虛線＝同韻但無共字／聲符，藍虛線＝字表相似。</span>
                     </div>
                     <div class="hist-actions">
+                        <button class="contact-tab" id="hist-auto-rows" title="嘗試把有連線的韻部排在相近位置">自動排列韻部</button>
                         <button class="contact-tab" id="hist-collapse-all">全部摺叠</button>
                         <button class="contact-tab" id="hist-expand-all">全部展開</button>
                         <button class="contact-tab" id="hist-download-drawio">下載可編輯 drawio</button>
@@ -392,6 +420,95 @@
                 refreshEdges();
             });
         }
+        const getDataRows = () => Array.from(container.querySelectorAll(".historical-grid > .hist-row:not(.hist-header)"));
+        const updateRowControls = () => {
+            const rs = getDataRows();
+            rs.forEach((row, i) => {
+                const up = row.querySelector(".hist-row-up");
+                const down = row.querySelector(".hist-row-down");
+                if (up) up.disabled = i === 0;
+                if (down) down.disabled = i === rs.length - 1;
+            });
+            refreshEdges();
+        };
+        for (const row of getDataRows()) {
+            const up = row.querySelector(".hist-row-up");
+            const down = row.querySelector(".hist-row-down");
+            if (up) {
+                up.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    const prev = row.previousElementSibling;
+                    if (prev && !prev.classList.contains("hist-header")) {
+                        row.parentNode.insertBefore(row, prev);
+                        updateRowControls();
+                    }
+                });
+            }
+            if (down) {
+                down.addEventListener("click", (ev) => {
+                    ev.stopPropagation();
+                    const next = row.nextElementSibling;
+                    if (next) {
+                        row.parentNode.insertBefore(next, row);
+                        updateRowControls();
+                    }
+                });
+            }
+        }
+        const autoRows = container.querySelector("#hist-auto-rows");
+        if (autoRows) {
+            autoRows.addEventListener("click", () => {
+                const rs = getDataRows();
+                if (rs.length < 2) return;
+                const rowByKey = new Map(rs.map(r => [r.dataset.rowKey, r]));
+                const nodeRow = new Map();
+                for (const n of nodeMeta) {
+                    const el = document.getElementById(n.id);
+                    const rowEl = el ? el.closest(".hist-row") : null;
+                    if (rowEl) nodeRow.set(n.id, rowEl.dataset.rowKey);
+                }
+                const pairWeight = new Map();
+                for (const e of buildEdges(nodeMeta)) {
+                    const a = nodeRow.get(e.from.id);
+                    const b = nodeRow.get(e.to.id);
+                    if (!a || !b || a === b) continue;
+                    const key = a < b ? `${a} ${b}` : `${b} ${a}`;
+                    const w = (e.kind === "same" ? 3 : (e.kind === "same-weak" ? 0.2 : 1));
+                    pairWeight.set(key, (pairWeight.get(key) || 0) + w);
+                }
+                let order = rs.map(r => r.dataset.rowKey);
+                const cost = (arr) => {
+                    const idx = new Map(arr.map((k, i) => [k, i]));
+                    let total = 0;
+                    for (const [key, w] of pairWeight) {
+                        const [a, b] = key.split(" ");
+                        if (idx.has(a) && idx.has(b)) total += w * Math.abs(idx.get(a) - idx.get(b));
+                    }
+                    return total;
+                };
+                let improved = true;
+                let guard = 0;
+                while (improved && guard++ < 80) {
+                    improved = false;
+                    for (let i = 0; i + 1 < order.length; i++) {
+                        const cur = cost(order);
+                        const cand = order.slice();
+                        [cand[i], cand[i + 1]] = [cand[i + 1], cand[i]];
+                        if (cost(cand) + 1e-9 < cur) {
+                            order = cand;
+                            improved = true;
+                        }
+                    }
+                }
+                const gridEl = container.querySelector(".historical-grid");
+                if (!gridEl) return;
+                for (const key of order) {
+                    const el = rowByKey.get(key);
+                    if (el) gridEl.appendChild(el);
+                }
+                updateRowControls();
+            });
+        }
         const dl = container.querySelector("#hist-download-drawio");
         if (dl) {
             dl.addEventListener("click", () => {
@@ -405,6 +522,7 @@
             });
         }
         if (grid) drawEdges(container, nodeMeta);
+        updateRowControls();
         refreshEdges();
         if (window.ResizeObserver && grid) {
             if (container._histRO) container._histRO.disconnect();
@@ -473,12 +591,12 @@
                     const crossLines = [];
                     for (const e of block.cross || []) {
                         crossLines.push(`跨部同押：${e.row} ${e.count}次`);
-                        const fmt = (items) => clean(items).map(x => `${x.r}:${x.chars}`).join(" ");
+                        const fmt = (items) => clean(items).map(x => `${x.r} ${fmtGroupsPlain(x)}`).join(" ");
                         if (clean(e.here).length) crossLines.push(`  本部韻 ${fmt(e.here)}`);
                         if (clean(e.other).length) crossLines.push(`  ${e.row}韻 ${fmt(e.other)}`);
                         for (const ex of (e.examples || []).slice(0, 2)) {
-                            const here = clean(ex.here).map(x => `${x.r}:${x.chars}`).join(" ");
-                            const other = clean(ex.other).map(x => `${x.r}:${x.chars}`).join(" ");
+                            const here = clean(ex.here).map(x => `${x.r} ${fmtGroupsPlain(x)}`).join(" ");
+                            const other = clean(ex.other).map(x => `${x.r} ${fmtGroupsPlain(x)}`).join(" ");
                             if (here || other) crossLines.push(`  例：${here} ／ ${other}`);
                         }
                     }
@@ -539,7 +657,7 @@
                         const nid = `n_${ri}_${ci}_${gi}_${ni}`;
                         const rb = n.rb;
                         const body = (rb.groups || []).map(gg => {
-                            const sf = gg.sf && gg.sf !== "?" ? `<font color="#9a7c55">${escXml(gg.sf)}:</font>` : "";
+                            const sf = gg.sf && gg.sf !== "?" ? `<font color="#9a7c55">[${escXml(gg.sf)}]</font>` : "";
                             return sf + escXml(gg.chars);
                         }).join(" ");
                         const labelHtml = `<div style="line-height:1.18"><b>${escHtml(rb.r)}</b> <font color="#8a7b68" style="font-size:8px">${rhymeChars(rb).size}字</font><br>${body}</div>`;
@@ -564,7 +682,7 @@
             const style = e.kind === "same"
                 ? "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=5;endSize=5;html=1;strokeColor=#7b6b54;strokeWidth=1.2;opacity=55;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
                 : (e.kind === "same-weak"
-                    ? "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#c08a3e;strokeWidth=1;dashed=1;opacity=55;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
+                    ? "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#c08a3e;strokeWidth=1;dashed=1;opacity=22;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
                     : "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#3f78b5;strokeWidth=1;dashed=1;opacity=40;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;");
             out.push(`<mxCell id="e_${idx}" style="${style}" edge="1" parent="1" source="${e.from.id}" target="${e.to.id}"><mxGeometry relative="1" as="geometry" /></mxCell>`);
         });
