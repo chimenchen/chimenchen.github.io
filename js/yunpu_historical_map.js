@@ -1144,6 +1144,16 @@
         clone.querySelectorAll(".hist-edge-active, .hist-edge-dim").forEach(el => {
             el.classList.remove("hist-edge-active", "hist-edge-dim");
         });
+        // 固定繼承自原頁面的字體／行高，避免 SVG foreignObject 與量測時字體不同造成換行與高度差
+        const gridStyle = getComputedStyle(grid);
+        clone.style.fontFamily = gridStyle.fontFamily;
+        clone.style.fontSize = gridStyle.fontSize;
+        clone.style.fontWeight = gridStyle.fontWeight;
+        clone.style.fontStyle = gridStyle.fontStyle;
+        clone.style.lineHeight = gridStyle.lineHeight;
+        clone.style.letterSpacing = gridStyle.letterSpacing;
+        clone.style.color = gridStyle.color;
+        clone.style.background = "#fffdf8";
         // 以隱藏容器量測實際尺寸，避免固定高度造成底部被裁切
         const holder = document.createElement("div");
         holder.style.cssText = "position:fixed;left:-100000px;top:0;width:max-content;height:auto;background:#fffdf8;z-index:-1;pointer-events:none;";
@@ -1152,8 +1162,8 @@
         let width = 1, height = 1, cloneXml = "";
         try {
             const rect = clone.getBoundingClientRect();
-            width = Math.max(1, Math.ceil(rect.width) + 2);
-            height = Math.max(1, Math.ceil(rect.height) + 2);
+            width = Math.max(1, Math.ceil(rect.width) + 4);
+            height = Math.max(1, Math.ceil(rect.height) + 4);
             clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
             cloneXml = new XMLSerializer().serializeToString(clone);
         } finally {
@@ -1163,7 +1173,7 @@
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
             `<style><![CDATA[${css}]]></style>` +
             `<foreignObject x="0" y="0" width="${width}" height="${height}">` +
-            `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;min-height:${height}px;background:#fffdf8;font-family:sans-serif;color:#222;">${cloneXml}</div>` +
+            `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;min-height:${height}px;background:#fffdf8;">${cloneXml}</div>` +
             `</foreignObject></svg>`;
         return { svg, width, height };
     }
