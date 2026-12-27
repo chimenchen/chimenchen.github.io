@@ -1138,6 +1138,10 @@
         if (nodeMeta) drawEdges(container, nodeMeta);
         const clone = grid.cloneNode(true);
         clone.classList.add("hist-export");
+        const shell = container.querySelector(".historical-map-shell");
+        if (shell && shell.classList.contains("hide-cross")) {
+            clone.querySelectorAll(".hist-cross-wrap, .hist-cross-sep").forEach(el => el.remove());
+        }
         clone.querySelectorAll(".hist-node-selected, .hist-node-related").forEach(el => {
             el.classList.remove("hist-node-selected", "hist-node-related");
         });
