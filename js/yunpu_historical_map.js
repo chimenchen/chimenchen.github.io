@@ -108,9 +108,9 @@
                 };
                 for (const rn of rights) {
                     if (rn.rhyme === ln.rhyme) {
-                        const hasShared = sharedCount(ln.chars, rn.chars) > 0
-                            || sharedCount(ln.sfs, rn.sfs) > 0;
-                        add(rn, hasShared ? "same" : "same-weak", 1);
+                        const hasChar = sharedCount(ln.chars, rn.chars) > 0;
+                        const hasSf = sharedCount(ln.sfs, rn.sfs) > 0;
+                        add(rn, hasChar ? "same" : (hasSf ? "same-sf" : "same-weak"), 1);
                     }
                 }
                 const sims = [];
@@ -154,7 +154,9 @@
                 cy: (r.top + r.bottom) / 2 - base.top,
             });
         }
+        const hiddenKinds = container._histHiddenKinds || new Set();
         for (const e of buildEdges(nodeList)) {
+            if (hiddenKinds.has(e.kind)) continue;
             const a = positions.get(e.from.id);
             const b = positions.get(e.to.id);
             if (!a || !b) continue;
@@ -162,8 +164,7 @@
             const y1 = a.cy;
             const x2 = b.left - 2;
             const y2 = b.cy;
-            const dx = Math.max(26, (x2 - x1) * 0.45);
-            const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+            const d = `M ${x1} ${y1} L ${x2} ${y2}`;
             const g = document.createElementNS(SVG_NS, "g");
             g.setAttribute("class", "hist-edge");
             g.setAttribute("data-from", e.from.id);
@@ -171,18 +172,21 @@
             const path = document.createElementNS(SVG_NS, "path");
             path.setAttribute("d", d);
             path.setAttribute("fill", "none");
-            const stroke = e.kind === "same" ? "#7b6b54" : (e.kind === "same-weak" ? "#c08a3e" : "#3f78b5");
+            const stroke = e.kind === "same" ? "#7b6b54" : (e.kind === "same-sf" ? "#7b6b54" : (e.kind === "same-weak" ? "#c08a3e" : "#3f78b5"));
             if (e.kind === "same") {
                 path.setAttribute("stroke-width", "1.25");
                 path.setAttribute("stroke-opacity", "0.48");
+            } else if (e.kind === "same-sf") {
+                path.setAttribute("stroke-width", "1");
+                path.setAttribute("stroke-opacity", "0.38");
+                path.setAttribute("stroke-dasharray", "4 3");
             } else if (e.kind === "same-weak") {
                 path.setAttribute("stroke-width", "0.9");
-                path.setAttribute("stroke-opacity", "0.22");
+                path.setAttribute("stroke-opacity", "0.13");
                 path.setAttribute("stroke-dasharray", "3 3");
             } else {
                 path.setAttribute("stroke-width", "1");
                 path.setAttribute("stroke-opacity", "0.36");
-                path.setAttribute("stroke-dasharray", "4 3");
             }
             path.setAttribute("stroke", stroke);
             g.appendChild(path);
@@ -213,9 +217,18 @@
             g.classList.toggle("hist-edge-dim", !!active && !hit);
             if (hit) { related.add(from); related.add(to); }
         }
+        const activeMeta = active ? container._histNodeMetaById?.get(active) : null;
+        const activeChars = activeMeta ? activeMeta.chars : null;
         for (const n of grid.querySelectorAll(".hist-node")) {
+            const isRelated = related.has(n.id) && n.id !== active;
             n.classList.toggle("hist-node-selected", n.id === active);
-            n.classList.toggle("hist-node-related", related.has(n.id) && n.id !== active);
+            n.classList.toggle("hist-node-related", isRelated);
+            for (const chEl of n.querySelectorAll(".hist-char")) {
+                chEl.classList.toggle(
+                    "hist-char-match",
+                    !!(isRelated && activeChars && activeChars.has(chEl.textContent))
+                );
+            }
         }
     }
 
@@ -228,7 +241,126 @@
         return parts.join(" ");
     }
 
-    function renderNode(rb, ci, nodeMeta, nodeSerial) {
+    function charSpans(chars) {
+        return Array.from(chars || "")
+            .map(ch => `<span class="hist-char">${esc(ch)}</span>`)
+            .join("");
+    }
+
+    function renderNodeBody(rb, mode, ybOrders, ybGlobalOrder) {
+        const groups = rb.groups || [];
+        if (mode !== "yb") {
+            return groups.map(g => {
+                const sf = g.sf && g.sf !== "?"
+                    ? `<span class="hist-sf">[${esc(g.sf)}]</span>`
+                    : "";
+                return `<span class="hist-sf-group">${sf}${charSpans(g.chars)}</span>`;
+            }).join(" ");
+        }
+        // 上古韻部模式：先按 yb 分組，組內仍按聲符排列
+        const byYb = new Map();
+        for (const g of groups) {
+            const yb = g.yb || "?";
+            if (!byYb.has(yb)) byYb.set(yb, new Map());
+            const sfMap = byYb.get(yb);
+            const sf = g.sf || "?";
+            if (!sfMap.has(sf)) sfMap.set(sf, new Set());
+            for (const ch of Array.from(g.chars || "")) sfMap.get(sf).add(ch);
+        }
+        const order = (ybOrders && ybOrders[rb.r]) || ybGlobalOrder || [];
+        const rank = new Map(order.map((c, i) => [c, i]));
+        const globalRank = new Map((ybGlobalOrder || []).map((c, i) => [c, i]));
+        const rankOf = (c) => {
+            if (rank.has(c)) return rank.get(c);
+            if (globalRank.has(c)) return 10000 + globalRank.get(c);
+            return 20000;
+        };
+        const codesOf = (yb) => yb === "?" ? ["?"] : yb.split("/");
+        const labels = Array.from(byYb.keys());
+        const sizeOf = (yb) => {
+            let n = 0;
+            for (const chars of byYb.get(yb).values()) n += chars.size;
+            return n;
+        };
+        labels.sort((a, b) => {
+            if (a === "?" && b !== "?") return 1;
+            if (b === "?" && a !== "?") return -1;
+            const ca = codesOf(a).map(rankOf);
+            const cb = codesOf(b).map(rankOf);
+            const n = Math.max(ca.length, cb.length);
+            for (let i = 0; i < n; i++) {
+                const va = i < ca.length ? ca[i] : -1;
+                const vb = i < cb.length ? cb[i] : -1;
+                if (va !== vb) return va - vb;
+            }
+            const sa = sizeOf(a), sb = sizeOf(b);
+            if (sa !== sb) return sb - sa;
+            return a.localeCompare(b);
+        });
+        return labels.map(yb => {
+            const sfMap = byYb.get(yb);
+            const sfKeys = Array.from(sfMap.keys()).sort((a, b) => {
+                if (a === "?" && b !== "?") return 1;
+                if (b === "?" && a !== "?") return -1;
+                return a < b ? -1 : (a > b ? 1 : 0);
+            });
+            const inner = sfKeys.map(sf => {
+                const chars = Array.from(sfMap.get(sf)).sort((a, b) => a.codePointAt(0) - b.codePointAt(0));
+                const sfHtml = sf && sf !== "?" ? `<span class="hist-sf">[${esc(sf)}]</span>` : "";
+                return `<span class="hist-sf-group">${sfHtml}${charSpans(chars.join(""))}</span>`;
+            }).join(" ");
+            return `<span class="hist-yb-group"><span class="hist-yb">${esc(yb)}</span> ${inner}</span>`;
+        }).join(" ");
+    }
+
+    function renderNodeBrief(rb, ybOrders, ybGlobalOrder) {
+        const groups = rb.groups || [];
+        const order = (ybOrders && ybOrders[rb.r]) || ybGlobalOrder || [];
+        const rank = new Map(order.map((c, i) => [c, i]));
+        const globalRank = new Map((ybGlobalOrder || []).map((c, i) => [c, i]));
+        const rankOf = (c) => {
+            if (rank.has(c)) return rank.get(c);
+            if (globalRank.has(c)) return 10000 + globalRank.get(c);
+            return 20000;
+        };
+        const labels = Array.from(new Set(groups.map(g => g.yb || "?")));
+        labels.sort((a, b) => {
+            if (a === "?" && b !== "?") return 1;
+            if (b === "?" && a !== "?") return -1;
+            const ca = (a === "?" ? ["?"] : a.split("/")).map(rankOf);
+            const cb = (b === "?" ? ["?"] : b.split("/")).map(rankOf);
+            const n = Math.max(ca.length, cb.length);
+            for (let i = 0; i < n; i++) {
+                const va = i < ca.length ? ca[i] : -1;
+                const vb = i < cb.length ? cb[i] : -1;
+                if (va !== vb) return va - vb;
+            }
+            return a.localeCompare(b);
+        });
+        const ybs = labels.slice(0, 3).join("、") + (labels.length > 3 ? "…" : "");
+        const sfSet = new Set();
+        for (const g of groups) {
+            const sf = g.sf || "?";
+            if (sf !== "?") sfSet.add(sf);
+        }
+        const sfs = Array.from(sfSet);
+        const sfText = sfs.slice(0, 3).join("、") + (sfs.length > 3 ? "…" : "");
+        const examples = [];
+        for (const g of groups) {
+            for (const ch of Array.from(g.chars || "")) {
+                if (!examples.includes(ch)) examples.push(ch);
+                if (examples.length >= 5) break;
+            }
+            if (examples.length >= 5) break;
+        }
+        return [
+            ybs ? `<span class="hist-brief-yb">韻 ${esc(ybs)}</span>` : "",
+            sfText ? `<span class="hist-brief-sf">符 ${esc(sfText)}</span>` : "",
+            examples.length ? `<span class="hist-brief-ex">例 ${charSpans(examples.join(""))}</span>` : "",
+        ].join("");
+    }
+
+    function renderNode(rb, ci, nodeMeta, nodeSerial, mode, ybOrders, ybGlobalOrder) {
         const id = `hist-node-${nodeSerial.n++}`;
         const chars = rhymeChars(rb);
         const sfs = new Set((rb.groups || []).map(g => g.sf).filter(s => s && s !== "?"));
@@ -236,12 +368,8 @@
         nodeMeta.push({ id, rhyme: rb.r, periodIndex: ci, chars, sfs, rb });
         const collapsed = chars.size > 120 ? " collapsed" : "";
         const toggle = collapsed ? "▸" : "▾";
-        const body = (rb.groups || []).map(g => {
-            const sf = g.sf && g.sf !== "?"
-                ? `<span class="hist-sf">[${esc(g.sf)}]</span>`
-                : "";
-            return `<span class="hist-sf-group">${sf}${esc(g.chars)}</span>`;
-        }).join(" ");
+        const body = renderNodeBody(rb, mode, ybOrders, ybGlobalOrder);
+        const brief = renderNodeBrief(rb, ybOrders, ybGlobalOrder);
         return `<div class="hist-node${collapsed}" id="${id}" data-rhyme="${esc(rb.r)}" data-period="${ci}">
             <div class="hist-node-head">
                 <span class="hist-node-title">${esc(rb.r)}</span>
@@ -252,6 +380,7 @@
                     <button class="hist-node-toggle" title="摺叠／展開" aria-label="摺叠／展開">${toggle}</button>
                 </span>
             </div>
+            <div class="hist-node-brief">${brief}</div>
             <div class="hist-node-body">${body}</div>
         </div>`;
     }
@@ -277,6 +406,9 @@
     }
 
     function renderData(container, data, jsonUrl, options) {
+        const charMode = container._histCharMode || "yb";
+        if (!container._histHiddenKinds) container._histHiddenKinds = new Set();
+        const hiddenKinds = container._histHiddenKinds;
         const periods = data.periods || [];
         const rows = data.rows || [];
         const cells = data.cells || {};
@@ -301,7 +433,7 @@
                     blockMap.set(blockKey, block);
                     const title = block.source ? `<div class="hist-group-title">${esc(block.source)}</div>` : "";
                     const nodes = (block.rhymes || [])
-                        .map(rb => renderNode(rb, ci, nodeMeta, nodeSerial)).join("");
+                        .map(rb => renderNode(rb, ci, nodeMeta, nodeSerial, charMode, data.yb_orders, data.yb_global_order)).join("");
                     const clean = (items) => (items || []).filter(x => x.r && x.r !== "?");
                     const cross = (block.cross || []).length
                         ? `<div class="hist-cross-wrap">${block.cross.map(e => {
@@ -344,30 +476,44 @@
             allowed ? `韻篩選：${allowed.length} 韻（${allowed.join("")}）` : "韻篩選：全部",
         ].join("；");
         container.innerHTML = `
-            <div class="historical-map-shell">
+            <div class="historical-map-shell hide-cross">
                 <div class="historical-map-toolbar">
-                    <div>
-                        <strong>${esc(data.title || "歷代韻部分合圖")}</strong>
-                        <span class="hist-hint">每列＝上古韻部；每部由多個中古韻格子上下組成（點 toggle 摺叠，點格子高亮連線）；實線＝同韻且共字／聲符，橙虛線＝同韻但無共字／聲符，藍虛線＝字表相似。</span>
+                    <div class="hist-title-wrap">
+                        <strong title="每列＝上古韻部；每部由多個中古韻格子上下組成。實線＝同韻且共字；棕虛線＝同韻且共聲符；淡橙虛線＝同韻但無共字／聲符；藍實線＝字表相似。">${esc(data.title || "歷代韻部離合圖")}</strong>
+                        <span class="hist-hint">點格子高亮／摺叠；空白拖曳平移</span>
                     </div>
                     <div class="hist-actions">
-                        <label class="hist-toggle"><input type="checkbox" id="hist-cross-toggle" checked /> 顯示跨部同押</label>
-                        <button class="contact-tab" id="hist-auto-rows" title="嘗試把有連線的韻部排在相近位置">自動排列韻部</button>
-                        <button class="contact-tab" id="hist-collapse-all">全部摺叠</button>
-                        <button class="contact-tab" id="hist-expand-all">全部展開</button>
-                        <button class="contact-tab" id="hist-download-drawio">下載可編輯 drawio</button>
-                        <button class="contact-tab" id="hist-download-json">下載目前 JSON</button>
+                        <label class="hist-toggle hist-mode-label">字表
+                            <select id="hist-char-mode" class="hist-mode-select">
+                                <option value="yb"${charMode === "yb" ? " selected" : ""}>上古韻部</option>
+                                <option value="sf"${charMode === "sf" ? " selected" : ""}>聲符</option>
+                            </select>
+                        </label>
+                        <details class="hist-link-menu" title="勾選要顯示的連線類型">
+                            <summary class="hist-link-summary">連線</summary>
+                            <div class="hist-link-menu-body">
+                                <label><input type="checkbox" data-hide-kind="similar"${hiddenKinds.has("similar") ? "" : " checked"} /> <span class="hist-swatch hist-swatch-sim"></span>字表相似</label>
+                                <label><input type="checkbox" data-hide-kind="same-sf"${hiddenKinds.has("same-sf") ? "" : " checked"} /> <span class="hist-swatch hist-swatch-sf"></span>同韻共聲符</label>
+                                <label><input type="checkbox" data-hide-kind="same-weak"${hiddenKinds.has("same-weak") ? "" : " checked"} /> <span class="hist-swatch hist-swatch-weak"></span>同韻無共字</label>
+                            </div>
+                        </details>
+                        <label class="hist-toggle"><input type="checkbox" id="hist-cross-toggle" /> 跨部同押</label>
+                        <button class="contact-tab" id="hist-auto-rows" title="嘗試把有連線的韻部排在相近位置">自動排列</button>
+                        <button class="contact-tab" id="hist-collapse-all">摺叠</button>
+                        <button class="contact-tab" id="hist-expand-all">展開</button>
+                        <button class="contact-tab" id="hist-download-drawio" title="下載可編輯 drawio">drawio</button>
+                        <button class="contact-tab" id="hist-download-json" title="下載目前 JSON">JSON</button>
                     </div>
                 </div>
-                <div class="hist-filter-summary">${esc(filterSummary)}</div>
+                <div class="hist-filter-summary">${esc(filterSummary)} · ${rows.length} 部/${periods.length} 期 · 字次 ${stats.token_assignments || 0}（未分類 ${stats.unclassified_chars || stats.unknown_chars || 0}）</div>
                 <div class="historical-map-scroll">
                     <div class="historical-grid">${header}${body}</div>
                 </div>
-                <div class="hist-footnote">顯示 ${rows.length} 個上古韻部列、${periods.length} 個時期；字表 token ${stats.token_assignments || 0} 次（自動歸部，未分類字 ${stats.unclassified_chars || stats.unknown_chars || 0} 次）。</div>
             </div>`;
 
         const grid = container.querySelector(".historical-grid");
         const nodeMetaById = new Map(nodeMeta.map(n => [n.id, n]));
+        container._histNodeMetaById = nodeMetaById;
         const syncGroupOrder = (groupEl) => {
             if (!groupEl) return;
             const block = blockMap.get(groupEl.dataset.blockKey || "");
@@ -404,7 +550,7 @@
             if (!groups.some(g => g.nodes.length > 1)) return;
             const adj = new Map();
             for (const e of buildEdges(nodeMeta)) {
-                const w = e.kind === "same" ? 3 : (e.kind === "same-weak" ? 0.15 : 1);
+                const w = e.kind === "same" ? 3 : (e.kind === "same-sf" ? 2 : (e.kind === "same-weak" ? 0.15 : 1));
                 if (!adj.has(e.from.id)) adj.set(e.from.id, []);
                 if (!adj.has(e.to.id)) adj.set(e.to.id, []);
                 adj.get(e.from.id).push({ id: e.to.id, w });
@@ -457,6 +603,31 @@
         const refreshEdges = () => {
             if (grid) requestAnimationFrame(() => drawEdges(container, nodeMeta));
         };
+        const charModeSelect = container.querySelector("#hist-char-mode");
+        if (charModeSelect) {
+            charModeSelect.addEventListener("change", () => {
+                const mode = charModeSelect.value;
+                container._histCharMode = mode;
+                for (const n of nodeMeta) {
+                    const el = document.getElementById(n.id);
+                    const bodyEl = el ? el.querySelector(".hist-node-body") : null;
+                    if (bodyEl) bodyEl.innerHTML = renderNodeBody(n.rb, mode, data.yb_orders, data.yb_global_order);
+                }
+                const metaMap = container._histNodeMetaById;
+                if (metaMap) {
+                    for (const n of nodeMeta) {
+                        const el = document.getElementById(n.id);
+                        if (el) {
+                            el.querySelectorAll(".hist-char").forEach(chEl => {
+                                chEl.classList.remove("hist-char-match");
+                            });
+                        }
+                    }
+                }
+                refreshEdges();
+                updateHighlight(container);
+            });
+        }
         const toggleNode = (node) => {
             if (!node) return;
             node.classList.toggle("collapsed");
@@ -515,6 +686,36 @@
                     updateHighlight(container);
                 }
             });
+            scrollBox.addEventListener("scroll", () => {
+                if (grid) grid.classList.toggle("hist-scrolled", scrollBox.scrollTop > 8);
+            }, { passive: true });
+            // 空白區域按住拖曳平移（grab / grabbing）
+            if (container._histPanMove) document.removeEventListener("mousemove", container._histPanMove);
+            if (container._histPanUp) document.removeEventListener("mouseup", container._histPanUp);
+            let panning = false, startX = 0, startY = 0, startLeft = 0, startTop = 0;
+            scrollBox.addEventListener("mousedown", (ev) => {
+                if (ev.button !== 0) return;
+                if (ev.target.closest(".hist-node, details, summary, button, input, a, .hist-row-label")) return;
+                panning = true;
+                startX = ev.clientX; startY = ev.clientY;
+                startLeft = scrollBox.scrollLeft; startTop = scrollBox.scrollTop;
+                scrollBox.classList.add("hist-panning");
+                ev.preventDefault();
+            });
+            const onPanMove = (ev) => {
+                if (!panning) return;
+                scrollBox.scrollLeft = startLeft - (ev.clientX - startX);
+                scrollBox.scrollTop = startTop - (ev.clientY - startY);
+            };
+            const onPanUp = () => {
+                if (!panning) return;
+                panning = false;
+                scrollBox.classList.remove("hist-panning");
+            };
+            document.addEventListener("mousemove", onPanMove);
+            document.addEventListener("mouseup", onPanUp);
+            container._histPanMove = onPanMove;
+            container._histPanUp = onPanUp;
         }
         const collapseAll = container.querySelector("#hist-collapse-all");
         if (collapseAll) {
@@ -619,7 +820,7 @@
                     const b = nodeRow.get(e.to.id);
                     if (!a || !b || a === b) continue;
                     const key = a < b ? `${a}||${b}` : `${b}||${a}`;
-                    const w = (e.kind === "same" ? 3 : (e.kind === "same-weak" ? 0.2 : 1));
+                    const w = (e.kind === "same" ? 3 : (e.kind === "same-sf" ? 2 : (e.kind === "same-weak" ? 0.2 : 1)));
                     pairWeight.set(key, (pairWeight.get(key) || 0) + w);
                 }
                 let order = rs.map(r => r.dataset.rowKey);
@@ -671,6 +872,14 @@
                 updateRowControls();
             });
         }
+        for (const cb of container.querySelectorAll("input[data-hide-kind]")) {
+            cb.addEventListener("change", () => {
+                const kind = cb.getAttribute("data-hide-kind");
+                if (cb.checked) hiddenKinds.delete(kind);
+                else hiddenKinds.add(kind);
+                refreshEdges();
+            });
+        }
         const crossToggle = container.querySelector("#hist-cross-toggle");
         if (crossToggle) {
             crossToggle.addEventListener("change", () => {
@@ -684,7 +893,7 @@
             dl.addEventListener("click", () => {
                 const showCross = !container.querySelector("#hist-cross-toggle")
                     || container.querySelector("#hist-cross-toggle").checked;
-                downloadText("歷代韻部分合圖.drawio", buildDrawio(data, showCross), "application/xml");
+                downloadText("歷代韻部分合圖.drawio", buildDrawio(data, showCross, hiddenKinds), "application/xml");
             });
         }
         const dlJson = container.querySelector("#hist-download-json");
@@ -721,7 +930,7 @@
         return Math.max(44, 22 + visual * 12 + 16);
     }
 
-    function buildDrawio(data, includeCross = true) {
+    function buildDrawio(data, includeCross = true, hiddenKinds = new Set()) {
         const periods = data.periods || [];
         const rows = data.rows || [];
         const cells = data.cells || {};
@@ -850,12 +1059,14 @@
             });
         });
 
-        buildEdges(edgeNodes).forEach((e, idx) => {
+        Array.from(buildEdges(edgeNodes)).filter(e => !hiddenKinds.has(e.kind)).forEach((e, idx) => {
             const style = e.kind === "same"
-                ? "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=5;endSize=5;html=1;strokeColor=#7b6b54;strokeWidth=1.2;opacity=55;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
-                : (e.kind === "same-weak"
-                    ? "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#c08a3e;strokeWidth=1;dashed=1;opacity=22;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
-                    : "curved=1;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#3f78b5;strokeWidth=1;dashed=1;opacity=40;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;");
+                ? "curved=0;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=5;endSize=5;html=1;strokeColor=#7b6b54;strokeWidth=1.2;opacity=55;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
+                : (e.kind === "same-sf"
+                    ? "curved=0;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#7b6b54;strokeWidth=1;dashed=1;opacity=38;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
+                    : (e.kind === "same-weak"
+                        ? "curved=0;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#c08a3e;strokeWidth=1;dashed=1;opacity=13;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"
+                        : "curved=0;startArrow=oval;endArrow=oval;startFill=1;endFill=1;startSize=4;endSize=4;html=1;strokeColor=#3f78b5;strokeWidth=1;dashed=0;opacity=40;exitX=1;exitY=0.5;entryX=0;entryY=0.5;exitDx=0;exitDy=0;entryDx=0;entryDy=0;"));
             out.push(`<mxCell id="e_${idx}" style="${style}" edge="1" parent="1" source="${e.from.id}" target="${e.to.id}"><mxGeometry relative="1" as="geometry" /></mxCell>`);
         });
 
