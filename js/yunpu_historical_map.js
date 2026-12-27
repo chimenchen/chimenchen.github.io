@@ -409,6 +409,7 @@
         const charMode = container._histCharMode || "yb";
         if (!container._histHiddenKinds) container._histHiddenKinds = new Set();
         const hiddenKinds = container._histHiddenKinds;
+        const hideAdjust = !!container._histHideAdjust;
         const periods = data.periods || [];
         const rows = data.rows || [];
         const cells = data.cells || {};
@@ -497,17 +498,20 @@
                                 <label><input type="checkbox" data-hide-kind="same-weak"${hiddenKinds.has("same-weak") ? "" : " checked"} /> <span class="hist-swatch hist-swatch-weak"></span>同韻無共字</label>
                             </div>
                         </details>
+                        <label class="hist-toggle" title="顯示調整韻部／韻格位置的小按鈕"><input type="checkbox" id="hist-adjust-toggle"${hideAdjust ? "" : " checked"} /> ▲▼</label>
                         <label class="hist-toggle"><input type="checkbox" id="hist-cross-toggle" /> 跨部同押</label>
                         <button class="contact-tab" id="hist-auto-rows" title="嘗試把有連線的韻部排在相近位置">自動排列</button>
                         <button class="contact-tab" id="hist-collapse-all">摺叠</button>
                         <button class="contact-tab" id="hist-expand-all">展開</button>
                         <button class="contact-tab" id="hist-download-drawio" title="下載可編輯 drawio">drawio</button>
                         <button class="contact-tab" id="hist-download-json" title="下載目前 JSON">JSON</button>
+                        <button class="contact-tab" id="hist-download-svg" title="下載 SVG 圖片">SVG</button>
+                        <button class="contact-tab" id="hist-download-png" title="下載 PNG 圖片">PNG</button>
                     </div>
                 </div>
                 <div class="hist-filter-summary">${esc(filterSummary)} · ${rows.length} 部/${periods.length} 期 · 字次 ${stats.token_assignments || 0}（未分類 ${stats.unclassified_chars || stats.unknown_chars || 0}）</div>
                 <div class="historical-map-scroll">
-                    <div class="historical-grid">${header}${body}</div>
+                    <div class="historical-grid${hideAdjust ? " hide-adjust" : ""}">${header}${body}</div>
                 </div>
             </div>`;
 
@@ -880,6 +884,14 @@
                 refreshEdges();
             });
         }
+        const adjustToggle = container.querySelector("#hist-adjust-toggle");
+        if (adjustToggle) {
+            adjustToggle.addEventListener("change", () => {
+                const hide = !adjustToggle.checked;
+                container._histHideAdjust = hide;
+                if (grid) grid.classList.toggle("hide-adjust", hide);
+            });
+        }
         const crossToggle = container.querySelector("#hist-cross-toggle");
         if (crossToggle) {
             crossToggle.addEventListener("change", () => {
@@ -901,6 +913,17 @@
             dlJson.addEventListener("click", () => {
                 downloadText("歷代韻部分合圖.json", JSON.stringify(data), "application/json");
             });
+        }
+        const dlSvg = container.querySelector("#hist-download-svg");
+        if (dlSvg) {
+            dlSvg.addEventListener("click", () => {
+                const result = buildMapSvg(container);
+                if (result) downloadText("歷代韻部離合圖.svg", result.svg, "image/svg+xml;charset=utf-8");
+            });
+        }
+        const dlPng = container.querySelector("#hist-download-png");
+        if (dlPng) {
+            dlPng.addEventListener("click", () => downloadMapPng(container));
         }
         if (grid) drawEdges(container, nodeMeta);
         updateRowControls();
@@ -1075,6 +1098,86 @@
         out.push('  </diagram>');
         out.push('</mxfile>');
         return out.join(String.fromCharCode(10));
+    }
+
+    function collectPageStyles() {
+        let css = "";
+        for (const sheet of Array.from(document.styleSheets || [])) {
+            try {
+                for (const rule of Array.from(sheet.cssRules || [])) {
+                    const text = rule.cssText || "";
+                    if (text.startsWith("@font-face")) continue;
+                    css += text + String.fromCharCode(10);
+                }
+            } catch (e) {
+                // 跨來源樣式表跳過
+            }
+        }
+        return css;
+    }
+
+    function buildMapSvg(container) {
+        const grid = container.querySelector(".historical-grid");
+        if (!grid) return null;
+        const width = Math.max(1, Math.ceil(grid.scrollWidth || grid.getBoundingClientRect().width));
+        const height = Math.max(1, Math.ceil(grid.scrollHeight || grid.getBoundingClientRect().height));
+        const clone = grid.cloneNode(true);
+        clone.classList.remove("hist-scrolled", "hide-adjust");
+        clone.querySelectorAll(".hist-row-controls, .hist-node-controls").forEach(el => el.remove());
+        clone.querySelectorAll(".hist-node-selected, .hist-node-related").forEach(el => {
+            el.classList.remove("hist-node-selected", "hist-node-related");
+        });
+        clone.querySelectorAll(".hist-edge-active, .hist-edge-dim").forEach(el => {
+            el.classList.remove("hist-edge-active", "hist-edge-dim");
+        });
+        clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+        const cloneXml = new XMLSerializer().serializeToString(clone);
+        const css = collectPageStyles();
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
+            `<style><![CDATA[${css}]]></style>` +
+            `<foreignObject x="0" y="0" width="${width}" height="${height}">` +
+            `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;height:${height}px;background:#fffdf8;font-family:sans-serif;color:#222;">${cloneXml}</div>` +
+            `</foreignObject></svg>`;
+        return { svg, width, height };
+    }
+
+    async function downloadMapPng(container) {
+        const built = buildMapSvg(container);
+        if (!built) return;
+        const { svg, width, height } = built;
+        const svgUrl = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
+        try {
+            const img = new Image();
+            await new Promise((resolve, reject) => {
+                img.onload = resolve;
+                img.onerror = () => reject(new Error("SVG image load failed"));
+                img.src = svgUrl;
+            });
+            const scale = Math.min(2, Math.sqrt(80000000 / Math.max(1, width * height)));
+            const canvas = document.createElement("canvas");
+            canvas.width = Math.max(1, Math.round(width * scale));
+            canvas.height = Math.max(1, Math.round(height * scale));
+            const ctx = canvas.getContext("2d");
+            ctx.fillStyle = "#fffdf8";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            const png = await new Promise((resolve, reject) => {
+                canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("PNG blob failed")), "image/png");
+            });
+            const url = URL.createObjectURL(png);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = "歷代韻部離合圖.png";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        } catch (err) {
+            console.error("PNG 匯出失敗", err);
+            alert("PNG 匯出失敗，請改用 SVG 下載。");
+        } finally {
+            URL.revokeObjectURL(svgUrl);
+        }
     }
 
     function downloadText(filename, text, mime) {
