@@ -476,6 +476,13 @@
             `欄位：${periodNames}`,
             allowed ? `韻篩選：${allowed.length} 韻（${allowed.join("")}）` : "韻篩選：全部",
         ].join("；");
+        const periodPart = periods.length
+            ? periods.slice(0, 4).map(p => p.label).join("-") + (periods.length > 4 ? "等" : "")
+            : "無時期";
+        const allowedPart = !allowed
+            ? "全韻"
+            : (allowed.join("").length <= 16 ? allowed.join("") : `${allowed.length}韻`);
+        container._histExportSummary = `${periodPart}_${allowedPart}`;
         container.innerHTML = `
             <div class="historical-map-shell hide-cross">
                 <div class="historical-map-toolbar">
@@ -518,6 +525,7 @@
         const grid = container.querySelector(".historical-grid");
         const nodeMetaById = new Map(nodeMeta.map(n => [n.id, n]));
         container._histNodeMetaById = nodeMetaById;
+        container._histNodeMeta = nodeMeta;
         const syncGroupOrder = (groupEl) => {
             if (!groupEl) return;
             const block = blockMap.get(groupEl.dataset.blockKey || "");
@@ -905,20 +913,20 @@
             dl.addEventListener("click", () => {
                 const showCross = !container.querySelector("#hist-cross-toggle")
                     || container.querySelector("#hist-cross-toggle").checked;
-                downloadText("歷代韻部分合圖.drawio", buildDrawio(data, showCross, hiddenKinds), "application/xml");
+                downloadText(mapExportBaseName(container) + ".drawio", buildDrawio(data, showCross, hiddenKinds), "application/xml");
             });
         }
         const dlJson = container.querySelector("#hist-download-json");
         if (dlJson) {
             dlJson.addEventListener("click", () => {
-                downloadText("歷代韻部分合圖.json", JSON.stringify(data), "application/json");
+                downloadText(mapExportBaseName(container) + ".json", JSON.stringify(data), "application/json");
             });
         }
         const dlSvg = container.querySelector("#hist-download-svg");
         if (dlSvg) {
             dlSvg.addEventListener("click", () => {
                 const result = buildMapSvg(container);
-                if (result) downloadText("歷代韻部離合圖.svg", result.svg, "image/svg+xml;charset=utf-8");
+                if (result) downloadText(mapExportBaseName(container) + ".svg", result.svg, "image/svg+xml;charset=utf-8");
             });
         }
         const dlPng = container.querySelector("#hist-download-png");
@@ -1116,27 +1124,46 @@
         return css;
     }
 
+    function mapExportBaseName(container) {
+        const raw = "歷代韻部離合圖" + (container && container._histExportSummary ? "_" + container._histExportSummary : "");
+        const safe = raw.replace(/[\/:*?"<>|\s]+/g, "_").replace(/_+/g, "_").replace(/^_+|_+$/g, "").slice(0, 120);
+        return safe || "歷代韻部離合圖";
+    }
+
     function buildMapSvg(container) {
         const grid = container.querySelector(".historical-grid");
         if (!grid) return null;
-        const width = Math.max(1, Math.ceil(grid.scrollWidth || grid.getBoundingClientRect().width));
-        const height = Math.max(1, Math.ceil(grid.scrollHeight || grid.getBoundingClientRect().height));
+        // 先按目前實際版面重畫連線，確保匯出時連線與節點對得上
+        const nodeMeta = container._histNodeMeta;
+        if (nodeMeta) drawEdges(container, nodeMeta);
         const clone = grid.cloneNode(true);
-        clone.classList.remove("hist-scrolled", "hide-adjust");
-        clone.querySelectorAll(".hist-row-controls, .hist-node-controls").forEach(el => el.remove());
+        clone.classList.add("hist-export");
         clone.querySelectorAll(".hist-node-selected, .hist-node-related").forEach(el => {
             el.classList.remove("hist-node-selected", "hist-node-related");
         });
         clone.querySelectorAll(".hist-edge-active, .hist-edge-dim").forEach(el => {
             el.classList.remove("hist-edge-active", "hist-edge-dim");
         });
-        clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
-        const cloneXml = new XMLSerializer().serializeToString(clone);
+        // 以隱藏容器量測實際尺寸，避免固定高度造成底部被裁切
+        const holder = document.createElement("div");
+        holder.style.cssText = "position:fixed;left:-100000px;top:0;width:max-content;height:auto;background:#fffdf8;z-index:-1;pointer-events:none;";
+        holder.appendChild(clone);
+        document.body.appendChild(holder);
+        let width = 1, height = 1, cloneXml = "";
+        try {
+            const rect = clone.getBoundingClientRect();
+            width = Math.max(1, Math.ceil(rect.width) + 2);
+            height = Math.max(1, Math.ceil(rect.height) + 2);
+            clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");
+            cloneXml = new XMLSerializer().serializeToString(clone);
+        } finally {
+            holder.remove();
+        }
         const css = collectPageStyles();
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">` +
             `<style><![CDATA[${css}]]></style>` +
             `<foreignObject x="0" y="0" width="${width}" height="${height}">` +
-            `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;height:${height}px;background:#fffdf8;font-family:sans-serif;color:#222;">${cloneXml}</div>` +
+            `<div xmlns="http://www.w3.org/1999/xhtml" style="width:${width}px;min-height:${height}px;background:#fffdf8;font-family:sans-serif;color:#222;">${cloneXml}</div>` +
             `</foreignObject></svg>`;
         return { svg, width, height };
     }
@@ -1167,7 +1194,7 @@
             const url = URL.createObjectURL(png);
             const a = document.createElement("a");
             a.href = url;
-            a.download = "歷代韻部離合圖.png";
+            a.download = mapExportBaseName(container) + ".png";
             document.body.appendChild(a);
             a.click();
             a.remove();
