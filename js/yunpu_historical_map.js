@@ -1154,7 +1154,14 @@
         clone.style.fontSize = gridStyle.fontSize;
         clone.style.fontWeight = gridStyle.fontWeight;
         clone.style.fontStyle = gridStyle.fontStyle;
-        clone.style.lineHeight = gridStyle.lineHeight;
+        // 保留相對行高（例如 line-height:1.3），否則子元素不同字級的行高會被固定成 15.6px
+        const lh = gridStyle.lineHeight;
+        const baseFs = parseFloat(gridStyle.fontSize);
+        if (/px$/.test(lh) && baseFs > 0) {
+            clone.style.lineHeight = String(parseFloat(lh) / baseFs);
+        } else {
+            clone.style.lineHeight = lh;
+        }
         clone.style.letterSpacing = gridStyle.letterSpacing;
         clone.style.color = gridStyle.color;
         clone.style.background = "#fffdf8";
