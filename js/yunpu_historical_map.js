@@ -596,7 +596,7 @@
                 if (ordered.length === (block.rhymes || []).length) block.rhymes = ordered;
             }
         };
-        smartOrderGroupNodes();
+        // 預設保留資料指定順序（例如 -t 韻類順序），不自動用連線重排韻格
         for (const box of grid.querySelectorAll(".hist-rhyme-nodes")) {
             syncGroupOrder(box.closest(".hist-group"));
         }
