@@ -144,7 +144,7 @@
 旨(脂部): [(I)][氐:]厎2i~ɯi
 齊I(脂部): [(I)][黎:]黎I~ɯi
 紙(支部): [(E)][爾:]邇ɯi/e~ɯi
-支AI(歌AI部): [(OI)][禾:]萎1OI~ɯi*
+支AI(歌OI部): [(OI)][禾:]萎1OI~ɯi*
 元A(元A部): [(AN)][夗:]怨1An~ɯi**
 
 
@@ -171,7 +171,7 @@
 
 支AI(歌AI部): [(AI)][可:]掎AI椅1AI猗AI [它:]施AI馳AI [宜:]宜AI [我:]儀AI犧AI [爲:]爲1AI [皮:]皮AI陂1AI [羅:]罹AI羆AI [離:]縭AI離AI
 支AI(歌AI部): [(AI/E)][也:]杝AI
-支AI(歌AI部): [(OI)][吹:]吹1AI
+支AI(歌OI部): [(OI)][吹:]吹1AI
 紙AI(歌AI部): [(AI)][可:]錡AI [𣏟:]靡AI_ 
 寘AI(歌AI部): [(AI)][我:]議AI議AI_ [爲:]爲2AI [羅:]詈AI_
 
@@ -184,12 +184,12 @@
 
 戈AI(歌AI部): [(AI)][化:]吪AI訛AI [皮:]波AI [𣏟:]磨AI
 戈AI(歌AI部): [(AI/ƏT)][咼:]薖AI過1AI
-戈AI(歌AI部): [(OI)][禾:]和AI
+戈AI(歌OI部): [(OI)][禾:]和AI
 果AI(歌AI部): [(AI/ƏT)][咼:]禍AI
 過AI(歌AI部): [(AI)][皮:]破AI_ 
 
 麻AI(歌AI部): [(AI)][加:]加AI嘉AI珈AI [沙:]沙AI鯊AI [𠂇:]嗟AI差4AI [𣏟:]麻AI 
-馬AI(歌AI部): [(OI)][瓦:]瓦AI_
+馬AI(歌OI部): [(OI)][瓦:]瓦AI_
 禡AI(歌AI部): [(AI)][加:]駕AI_
 
 # 他部字
