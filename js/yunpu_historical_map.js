@@ -113,14 +113,7 @@
                         add(rn, hasChar ? "same" : (hasSf ? "same-sf" : "same-weak"), 1);
                     }
                 }
-                const sims = [];
-                for (const rn of rights) {
-                    if (rn.rhyme === ln.rhyme) continue;
-                    const sim = jaccard(ln.chars, rn.chars);
-                    if (sim >= 0.55 && sharedCount(ln.sfs, rn.sfs) > 0) sims.push({ rn, sim });
-                }
-                sims.sort((a, b) => b.sim - a.sim);
-                for (const { rn, sim } of sims.slice(0, 1)) add(rn, "similar", sim);
+                // 不同中古韻之間不建立連線（即使字表相同或相似）
             }
         }
         return edges;
@@ -487,7 +480,7 @@
             <div class="historical-map-shell hide-cross">
                 <div class="historical-map-toolbar">
                     <div class="hist-title-wrap">
-                        <strong title="每列＝上古韻部；每部由多個中古韻格子上下組成。實線＝同韻且共字；棕虛線＝同韻且共聲符；淡橙虛線＝同韻但無共字／聲符；藍實線＝字表相似。">${esc(data.title || "歷代韻部離合圖")}</strong>
+                        <strong title="每列＝上古韻部；每部由多個中古韻格子上下組成。實線＝同韻且共字；棕虛線＝同韻且共聲符；淡橙虛線＝同韻但無共字／聲符。">${esc(data.title || "歷代韻部離合圖")}</strong>
                         <span class="hist-hint">點格子高亮／摺叠；空白拖曳平移</span>
                     </div>
                     <div class="hist-actions">
@@ -500,7 +493,6 @@
                         <details class="hist-link-menu" title="勾選要顯示的連線類型">
                             <summary class="hist-link-summary">連線</summary>
                             <div class="hist-link-menu-body">
-                                <label><input type="checkbox" data-hide-kind="similar"${hiddenKinds.has("similar") ? "" : " checked"} /> <span class="hist-swatch hist-swatch-sim"></span>字表相似</label>
                                 <label><input type="checkbox" data-hide-kind="same-sf"${hiddenKinds.has("same-sf") ? "" : " checked"} /> <span class="hist-swatch hist-swatch-sf"></span>同韻共聲符</label>
                                 <label><input type="checkbox" data-hide-kind="same-weak"${hiddenKinds.has("same-weak") ? "" : " checked"} /> <span class="hist-swatch hist-swatch-weak"></span>同韻無共字</label>
                             </div>
