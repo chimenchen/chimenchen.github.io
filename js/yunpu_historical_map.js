@@ -404,8 +404,30 @@
         const hiddenKinds = container._histHiddenKinds;
         const hideAdjust = !!container._histHideAdjust;
         const periods = data.periods || [];
-        const rows = data.rows || [];
         const cells = data.cells || {};
+        let rows = data.rows || [];
+        // 只選陰聲韻時：把入聲韻部列移到對應陰聲列附近
+        const yinRhymeSet = new Set(data.yin_rhymes || []);
+        if (yinRhymeSet.size) {
+            const visibleRhymes = new Set();
+            for (const c of Object.values(cells)) {
+                for (const b of c.sources || []) {
+                    for (const rb of b.rhymes || []) visibleRhymes.add(rb.r);
+                }
+            }
+            const yinOnly = visibleRhymes.size > 0
+                && Array.from(visibleRhymes).every(r => yinRhymeSet.has(r));
+            if (yinOnly && Array.isArray(data.yin_only_order) && data.yin_only_order.length) {
+                const rank = new Map(data.yin_only_order.map((k, i) => [k, i]));
+                const orig = new Map(rows.map((r, i) => [r.key, i]));
+                rows = rows.slice().sort((a, b) => {
+                    const ra = rank.has(a.key) ? rank.get(a.key) : 1000000 + (orig.get(a.key) || 0);
+                    const rb = rank.has(b.key) ? rank.get(b.key) : 1000000 + (orig.get(b.key) || 0);
+                    return ra - rb;
+                });
+                data.rows = rows;
+            }
+        }
         const gridTemplate = `86px repeat(${periods.length}, 300px)`;
         const nodeMeta = [];
         const nodeSerial = { n: 0 };
