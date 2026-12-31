@@ -359,39 +359,59 @@ body.loading > *:not(#splash) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 0;
   margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--color-border);
-  font-size: 0.85em;
+  padding-top: 4px;
+  border-top: 1px solid var(--color-border);
+  font-size: 0.78em;
+  line-height: 1.7;
+  color: var(--color-text-secondary);
 }
 
 .tooltip-lookup-label {
   color: var(--color-text-secondary);
+  opacity: 0.7;
   white-space: nowrap;
 }
 
-.tooltip-lookup-btn {
+.tooltip-lookup-item {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 1px 5px;
-  border: 1px solid var(--color-border);
-  border-radius: 3px;
-  color: var(--color-text);
+}
+.tooltip-lookup-item + .tooltip-lookup-item::before {
+  content: "·";
+  display: inline-block;
+  margin: 0 6px;
+  color: var(--color-text-secondary);
+  opacity: 0.4;
+}
+
+.tooltip-lookup-form {
+  display: inline-flex;
+  margin: 0;
+}
+
+.tooltip-lookup-btn {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
   background: transparent;
-  line-height: 1.45;
+  font: inherit;
+  line-height: inherit;
+  color: var(--color-text-secondary);
+  opacity: 0.85;
+  cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
 }
 .tooltip-lookup-btn:hover {
-  background: var(--color-hover-bg);
   color: var(--color-hover);
-}
-
-.tooltip-lookup-icon {
-  flex: 0 0 auto;
-  opacity: 0.65;
+  opacity: 1;
+  text-decoration: underline;
 }
 
 .meaning-number {
